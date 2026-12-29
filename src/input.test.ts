@@ -299,3 +299,36 @@ describe('gamepad', () => {
     expect(input.poll(0.1)[field]).toBe(value);
   });
 });
+
+describe('mouse fallback when capture is refused', () => {
+  it('steers by cursor offset and fires on click once pointer lock is denied', () => {
+    const canvas = document.createElement('canvas');
+    const layer = document.createElement('div');
+    layer.innerHTML = '<div id="stick"><div id="knob"></div></div>';
+    document.body.append(canvas, layer);
+    const input = new Input(canvas, layer);
+    input.usingTouch = false;
+
+    const move = (x: number) => {
+      const e = new Event('mousemove') as Event & { clientX: number; movementX: number; movementY: number };
+      Object.assign(e, { clientX: x, movementX: 0, movementY: 0 });
+      window.dispatchEvent(e);
+    };
+    move(window.innerWidth);
+    expect(input.poll(0.1).turn).toBe(0);
+
+    document.dispatchEvent(new Event('pointerlockerror'));
+    expect(input.lockDenied).toBe(true);
+    move(window.innerWidth);
+    expect(input.poll(0.1).turn).toBeGreaterThan(0.2);
+    move(0);
+    expect(input.poll(0.1).turn).toBeLessThan(-0.2);
+    move(window.innerWidth / 2);
+    expect(input.poll(0.1).turn).toBe(0);
+
+    const down = new Event('mousedown') as Event & { button: number };
+    down.button = 0;
+    window.dispatchEvent(down);
+    expect(input.poll(0.1).fire).toBe(true);
+  });
+});

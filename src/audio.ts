@@ -1,3 +1,12 @@
+const MUTE_KEY = 'lastrock.muted';
+function storedMuted(): boolean {
+  try {
+    return localStorage.getItem(MUTE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 /** All sound is synthesised with WebAudio; there are no audio files. */
 export class Sfx {
   private ctx: AudioContext | null = null;
@@ -6,7 +15,7 @@ export class Sfx {
   private noise!: AudioBuffer;
   private flameGain: GainNode | null = null;
   private lastPlayed: Record<string, number> = {};
-  muted = localStorage.getItem('lastrock.muted') === '1';
+  muted = storedMuted();
   intensity = 0;
   private musicOn = false;
   private step = 0;
@@ -42,7 +51,11 @@ export class Sfx {
 
   toggleMute(): boolean {
     this.muted = !this.muted;
-    localStorage.setItem('lastrock.muted', this.muted ? '1' : '0');
+    try {
+      localStorage.setItem(MUTE_KEY, this.muted ? '1' : '0');
+    } catch {
+      /* storage unavailable: the setting just does not persist */
+    }
     if (this.ctx) this.master.gain.setTargetAtTime(this.muted ? 0 : 0.6, this.ctx.currentTime, 0.02);
     return this.muted;
   }

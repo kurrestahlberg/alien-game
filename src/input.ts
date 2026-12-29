@@ -24,6 +24,12 @@ const dz = (v: number) => (Math.abs(v) < DEAD ? 0 : (v - Math.sign(v) * DEAD) / 
 export class Input {
   readonly isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
   locked = false;
+  /**
+   * True once the browser has refused mouse capture (e.g. inside a sandboxed
+   * frame). The mouse then steers by its distance from the screen centre.
+   */
+  lockDenied = false;
+  private mouseX = 0;
   /** set when the most recent input came from a touch screen */
   usingTouch = false;
   sensitivity = 0.0024;
@@ -68,12 +74,17 @@ export class Input {
     });
     addEventListener('contextmenu', (e) => e.preventDefault());
     addEventListener('mousemove', (e) => {
+      this.mouseX = (e.clientX / Math.max(1, innerWidth)) * 2 - 1;
       if (!this.locked) return;
       this.mdx += e.movementX;
       this.mdy += e.movementY;
     });
     addEventListener('wheel', (e) => (this.wheel += Math.sign(e.deltaY)), { passive: true });
-    document.addEventListener('pointerlockchange', () => (this.locked = document.pointerLockElement === this.canvas));
+    document.addEventListener('pointerlockchange', () => {
+      this.locked = document.pointerLockElement === this.canvas;
+      if (this.locked) this.lockDenied = false;
+    });
+    document.addEventListener('pointerlockerror', () => (this.lockDenied = true));
     this.bindTouch();
   }
 
@@ -81,9 +92,9 @@ export class Input {
     if (this.isTouch && this.usingTouch) return;
     try {
       const p = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
-      p?.catch?.(() => {});
+      p?.catch?.(() => (this.lockDenied = true));
     } catch {
-      /* pointer lock unavailable; keyboard turning still works */
+      this.lockDenied = true;
     }
   }
 
@@ -179,8 +190,12 @@ export class Input {
     f.my += (this.down('KeyW', 'ArrowUp') ? 1 : 0) - (this.down('KeyS', 'ArrowDown') ? 1 : 0);
     f.turn += ((this.down('ArrowRight', 'KeyE') ? 1 : 0) - (this.down('ArrowLeft', 'KeyQ') ? 1 : 0)) * 2.8 * dt;
     f.turn += this.mdx * this.sensitivity;
+    const edgeSteer = this.lockDenied && !this.locked && !this.usingTouch;
+    if (edgeSteer && Math.abs(this.mouseX) > 0.12) {
+      f.turn += Math.sign(this.mouseX) * ((Math.abs(this.mouseX) - 0.12) / 0.88) * 3.6 * dt;
+    }
     f.pitch += this.mdy * 0.0018;
-    f.fire = (this.mouseDown && this.locked) || this.down('ControlLeft', 'ControlRight', 'KeyJ', 'KeyF');
+    f.fire = (this.mouseDown && (this.locked || edgeSteer)) || this.down('ControlLeft', 'ControlRight', 'KeyJ', 'KeyF');
     f.dash = this.hit('Space', 'ShiftLeft', 'ShiftRight', 'MouseRight');
     if (this.wheel) f.cycle = Math.sign(this.wheel);
     for (let i = 0; i < 6; i++) if (this.hit(`Digit${i + 1}`)) f.slot = i;
