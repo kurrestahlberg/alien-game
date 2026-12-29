@@ -6,6 +6,7 @@ import { P } from './fx';
 import { Hud } from './hud';
 import type { Buff, HudApi, HudState, RadarBlip, Screen } from './hudapi';
 import { Input, type InputFrame } from './input';
+import { poseRanger } from './models';
 import { Pickups, isWeapon } from './pickups';
 import { Projectiles } from './projectiles';
 import { advance, anyTangent, chordDist, rotateTangent, surfaceHeight, surfaceRadius, tangentToward, toTangent } from './sphere';
@@ -446,6 +447,7 @@ export class Game {
     this.recoil = Math.max(0, this.recoil - dt * 8);
     m.gunArm.position.z = this.recoil * 0.16;
     m.gunArm.rotation.x = this.recoil * 0.07;
+    poseRanger(m, this.stride, amp, this.lean);
     const heat = this.stage.muzzleHeat;
     (m.muzzle.material as THREE.MeshBasicMaterial).opacity = heat;
     m.muzzle.scale.setScalar(0.6 + heat * 0.7);
