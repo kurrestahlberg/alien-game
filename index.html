@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#05060a">
+  <meta name="description" content="A lone space ranger, a tiny rock, and an endless alien swarm.">
+  <title>Last Rock</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <div id="hurt"></div>
+  <div id="lowhp"></div>
+
+  <div id="touch" hidden>
+    <div id="stick"><div id="knob"></div></div>
+    <button type="button" class="tbtn" data-btn="dash">DASH</button>
+    <button type="button" class="tbtn" data-btn="cycle" aria-label="Next weapon">WPN ⟳</button>
+    <button type="button" class="tbtn" data-btn="pause" aria-label="Pause">❚❚</button>
+  </div>
+
+  <div id="hud" hidden>
+    <div id="top">
+      <div id="scoreline"><span id="score">0</span><span id="mult">x1.0</span></div>
+      <div id="stats">
+        <span>WAVE <b id="wave">1</b></span>
+        <span>KILLS <b id="kills">0</b></span>
+        <span>ALIENS <b id="alive">0</b></span>
+      </div>
+      <div id="bestline">BEST <b id="best">0</b></div>
+      <div id="boss" hidden><div class="label">MATRIARCH</div><div class="bar"><i id="boss-fill"></i></div></div>
+    </div>
+
+    <canvas id="radar"></canvas>
+    <div id="toasts" aria-live="polite"></div>
+    <div id="banner" aria-live="polite"><div id="banner-text"></div><div id="banner-sub"></div></div>
+
+    <div id="vitals">
+      <div id="buffs"></div>
+      <div id="health">
+        <div class="row"><span>HEALTH</span><b id="hp">100</b></div>
+        <div class="bar"><i id="hp-fill"></i></div>
+      </div>
+      <div id="dash"><span>DASH</span><div class="bar"><i id="dash-fill"></i></div></div>
+    </div>
+
+    <div id="arsenal">
+      <div id="weapon"><span id="weapon-name">Pulse Rifle</span><b id="ammo">∞</b></div>
+      <div id="slots"></div>
+    </div>
+  </div>
+
+  <section id="title" class="screen" aria-label="Title">
+    <div class="panel">
+      <h1 class="logo">LAST ROCK</h1>
+      <p class="tagline">One ranger. One rock. No end to them.</p>
+      <div class="actions"><button type="button" id="start" class="btn primary">START</button></div>
+      <p id="title-best" hidden></p>
+      <div class="toggles"><button type="button" class="btn small q-btn">Quality: High</button><button type="button" class="btn small m-btn">Sound: On</button></div>
+      <div class="controls-slot"></div>
+    </div>
+  </section>
+
+  <section id="paused" class="screen" aria-label="Paused" hidden>
+    <div class="panel">
+      <h2>PAUSED</h2>
+      <div class="actions">
+        <button type="button" id="resume" class="btn primary">Resume</button>
+        <button type="button" id="restart" class="btn">Restart</button>
+        <button type="button" id="quit" class="btn">Quit to title</button>
+      </div>
+      <div class="toggles"><button type="button" class="btn small q-btn">Quality: High</button><button type="button" class="btn small m-btn">Sound: On</button></div>
+      <div class="controls-slot"></div>
+    </div>
+  </section>
+
+  <section id="gameover" class="screen" aria-label="Game over" hidden>
+    <div class="panel">
+      <h2 class="dead">THE ROCK IS THEIRS</h2>
+      <p id="newbest" hidden>★ NEW BEST ★</p>
+      <p class="rank">Rank: <b id="go-rank">Recruit</b></p>
+      <dl class="stats">
+        <div><dt>Score</dt><dd id="go-score">0</dd></div>
+        <div><dt>Best</dt><dd id="go-best">0</dd></div>
+        <div><dt>Kills</dt><dd id="go-kills">0</dd></div>
+        <div><dt>Wave</dt><dd id="go-wave">1</dd></div>
+        <div><dt>Survived</dt><dd id="go-time">0:00</dd></div>
+      </dl>
+      <div class="actions">
+        <button type="button" id="again" class="btn primary">Play again</button>
+        <button type="button" id="to-title" class="btn">Title</button>
+      </div>
+    </div>
+  </section>
+
+  <template id="controls-tpl">
+    <div class="controls">
+      <div class="for-desktop">
+        <h3>Keyboard + mouse</h3>
+        <p>WASD move · mouse turn (click to capture) · left mouse fire · Space/Shift/right mouse dash · 1-6 or wheel switch weapon · Q/E or arrow keys turn without a mouse (F or Ctrl fires) · Esc/P pause · M mute</p>
+      </div>
+      <div class="for-desktop">
+        <h3>Gamepad</h3>
+        <p>Left stick move · right stick turn · RT/A fire · LT/B dash · LB/RB weapon · Start pause</p>
+      </div>
+      <div class="for-touch">
+        <h3>Touch</h3>
+        <p>Left thumb move · right thumb drag to turn, hold to fire · DASH and weapon buttons</p>
+      </div>
+    </div>
+  </template>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
