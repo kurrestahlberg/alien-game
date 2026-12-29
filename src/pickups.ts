@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { DURATION, POWERUPS, R, WEAPONS, WEAPON_ORDER, type PickupKind, type PowerId, type WeaponId } from './config';
 import type { Game } from './game';
 import { labelSprite } from './models';
-import { advance, anyTangent, chordDist, rotateTangent } from './sphere';
+import { advance, anyTangent, chordDist, rotateTangent, surfaceRadius } from './sphere';
 import { pushOut } from './world';
 
 const MAX_LIVE = 8;
@@ -75,7 +75,7 @@ export class Pickups {
       const label = isWeapon(kind) ? kind.toUpperCase() : POWERUPS[kind].label;
       l = {
         geo: shapeFor(kind),
-        mat: new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.75, flatShading: true, roughness: 0.4 }),
+        mat: new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.45, flatShading: true, roughness: 0.4 }),
         beamMat: new THREE.MeshBasicMaterial({ color, vertexColors: true, transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
         label: labelSprite(label, color.getHex()),
       };
@@ -96,7 +96,7 @@ export class Pickups {
     const n = at.clone();
     pushOut(this.game.stage.boulders, n, 0.8);
     const root = new THREE.Group();
-    root.position.copy(n).multiplyScalar(R);
+    root.position.copy(n).multiplyScalar(surfaceRadius(n));
     root.quaternion.setFromUnitVectors(UP, n);
     const item = new THREE.Mesh(look.geo, look.mat);
     const beam = new THREE.Mesh(this.beam, look.beamMat);
@@ -133,7 +133,7 @@ export class Pickups {
     const g = this.game;
     const n = g.p.clone();
     const d = rotateTangent(anyTangent(n, new THREE.Vector3()), n, Math.random() * Math.PI * 2);
-    advance(n, d, R * (0.45 + Math.random() * 0.55));
+    advance(n, d, R * (0.4 + Math.random() * 0.5));
     if (this.list.length >= MAX_LIVE) this.remove(0);
     // The very first crate is always a gun: it shows what crates are for.
     this.spawn(this.suppliesSent++ === 0 ? 'scatter' : this.choose(), n);

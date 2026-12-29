@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { ALIENS, ALIEN_KINDS, R, type AlienDef, type AlienKind } from './config';
 import type { Game } from './game';
 import { buildAlienGeometry } from './models';
-import { advance, anyTangent, chordDist, randomUnit, rotateTangent, surfaceMatrix, tangentToward, toTangent } from './sphere';
+import { advance, anyTangent, chordDist, randomUnit, rotateTangent, surfaceMatrix, surfaceRadius, tangentToward, toTangent } from './sphere';
 import { pushOut } from './world';
 
 export const MAX_ALIENS = 150;
@@ -66,6 +66,15 @@ export class Swarm {
 
   constructor(private game: Game, parent: THREE.Object3D) {
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.6 });
+    // A coloured edge light, strongest on facets turned away from the camera, keeps silhouettes legible in the dark.
+    mat.onBeforeCompile = (sh) => {
+      sh.fragmentShader = sh.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        float rim = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 2.0);
+        totalEmissiveRadiance += (vec3(0.10, 0.16, 0.42) + diffuseColor.rgb * 1.3) * rim * 0.55;`,
+      );
+    };
     const glowMat = new THREE.MeshBasicMaterial({ vertexColors: true });
     for (const kind of ALIEN_KINDS) {
       const geo = buildAlienGeometry(kind);
@@ -272,7 +281,7 @@ export class Swarm {
     a.burn -= dt;
     if (Math.random() < dt * 14 * this.game.stage.fx) {
       randomUnit(_t).multiplyScalar(0.8).addScaledVector(a.n, 1.6);
-      _x.copy(a.n).multiplyScalar(R + this.height(a) * (0.3 + Math.random() * 0.6));
+      _x.copy(a.n).multiplyScalar(surfaceRadius(a.n) + this.height(a) * (0.3 + Math.random() * 0.6));
       this.game.stage.particles.spawn(_x, _t, 1.8, 0.6 + Math.random() * 0.4, 0.1, 0.4 * a.def.scale, 0.45, -3, 1, -0.5);
     }
     const flash = a.flash;

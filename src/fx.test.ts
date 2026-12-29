@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { R } from './config';
+import { surfaceRadius } from './sphere';
 import { FlashLights, Gibs, Particles, Rings } from './fx';
 
 function mulberry32(seed: number) {
@@ -20,6 +21,8 @@ afterEach(() => {
 });
 
 const up = new THREE.Vector3(0, 1, 0);
+/** Ground level at the pole, where most of these tests take place. */
+const G = surfaceRadius(up);
 const attr = (p: Particles, name: string) => p.points.geometry.getAttribute(name) as THREE.BufferAttribute;
 const posOf = (p: Particles, i: number) => new THREE.Vector3().fromBufferAttribute(attr(p, 'position'), i);
 const alive = (p: Particles) => {
@@ -63,14 +66,14 @@ describe('Particles', () => {
 
   it('kills a falling particle once it sinks below the surface', () => {
     const p = new Particles(2);
-    p.spawn(new THREE.Vector3(0, R + 0.2, 0), new THREE.Vector3(), 1, 1, 1, 1, 100, 20);
+    p.spawn(new THREE.Vector3(0, G + 0.2, 0), new THREE.Vector3(), 1, 1, 1, 1, 100, 20);
     let steps = 0;
     do p.update(1 / 60);
     while (attr(p, 'aAlpha').getX(0) > 0 && ++steps < 120);
     expect(steps).toBeLessThan(120);
     expect(attr(p, 'aSize').getX(0)).toBe(0);
     const rest = posOf(p, 0);
-    expect(rest.length()).toBeLessThan(R);
+    expect(rest.length()).toBeLessThan(surfaceRadius(rest));
     p.update(1 / 60);
     expect(posOf(p, 0).distanceTo(rest)).toBe(0);
   });
@@ -115,7 +118,7 @@ describe('Particles', () => {
   it('burst() spawns the requested count at the given height', () => {
     const p = new Particles(64);
     p.burst(up, 2, 20, 0xff8800, 5, 0.3, 1);
-    for (let i = 0; i < 20; i++) expect(posOf(p, i).distanceTo(new THREE.Vector3(0, R + 2, 0))).toBeLessThan(1e-4);
+    for (let i = 0; i < 20; i++) expect(posOf(p, i).distanceTo(new THREE.Vector3(0, G + 2, 0))).toBeLessThan(1e-4);
     p.update(0.001);
     expect(alive(p)).toBe(20);
   });
@@ -134,20 +137,21 @@ describe('Gibs', () => {
     g.mesh.getMatrixAt(i, m);
     return m;
   };
-  const radiusOf = (g: Gibs, i: number) => new THREE.Vector3().setFromMatrixPosition(matrixOf(g, i)).length();
+  const placeOf = (g: Gibs, i: number) => new THREE.Vector3().setFromMatrixPosition(matrixOf(g, i));
+  const radiusOf = (g: Gibs, i: number) => placeOf(g, i).length();
 
   it('chunks fly, land on the surface and then stay put', () => {
     const g = new Gibs(16);
     g.spawn(up, 0.5, 8, 0x33aa22, 4);
     expect(g.mesh.count).toBe(8);
     const before = matrixOf(g, 0);
-    expect(radiusOf(g, 0)).toBeCloseTo(R + 0.5, 4);
+    expect(radiusOf(g, 0)).toBeCloseTo(G + 0.5, 4);
     g.update(1 / 60);
     expect(matrixOf(g, 0).equals(before)).toBe(false);
 
     for (let i = 0; i < 300; i++) g.update(1 / 60);
     const landed = Array.from({ length: 8 }, (_, i) => matrixOf(g, i));
-    for (let i = 0; i < 8; i++) expect(radiusOf(g, i)).toBeCloseTo(R + 0.06, 3);
+    for (let i = 0; i < 8; i++) expect(radiusOf(g, i)).toBeCloseTo(surfaceRadius(placeOf(g, i)) + 0.06, 3);
     g.update(1 / 60);
     landed.forEach((m, i) => expect(matrixOf(g, i).equals(m)).toBe(true));
   });
@@ -172,7 +176,7 @@ describe('FlashLights', () => {
     expect(parent.children).toHaveLength(2);
     f.flash(up, 1, 0xff0000, 50);
     const l = f.lights[0];
-    expect(l.position.distanceTo(new THREE.Vector3(0, R + 1, 0))).toBeLessThan(1e-8);
+    expect(l.position.distanceTo(new THREE.Vector3(0, G + 1, 0))).toBeLessThan(1e-8);
     expect(l.color.getHex()).toBe(0xff0000);
     let last = 50;
     for (let i = 0; i < 4; i++) {
@@ -207,6 +211,15 @@ describe('Rings', () => {
     const rings = new Rings(parent, count);
     return { rings, meshes: parent.children as THREE.Mesh[] };
   };
+  const points = (m: THREE.Mesh) => {
+    const a = m.geometry.getAttribute('position');
+    return Array.from({ length: a.count }, (_, i) => new THREE.Vector3().fromBufferAttribute(a, i));
+  };
+  /** Mean angle between the ring and its centre direction. */
+  const spread = (m: THREE.Mesh) => {
+    const ps = points(m);
+    return ps.reduce((s, p) => s + p.angleTo(up), 0) / ps.length;
+  };
 
   it('appears, expands and deactivates at its max angle', () => {
     const { rings, meshes } = make();
@@ -216,10 +229,10 @@ describe('Rings', () => {
     rings.spawn(up, R * 0.5, speed, 0xffffff);
     expect(m.visible).toBe(true);
     rings.update(0.1);
-    const early = m.scale.x;
-    expect(early).toBeCloseTo((R + 0.35) * Math.sin(0.12), 6);
+    const early = spread(m);
+    expect(early).toBeCloseTo(0.12, 3);
     rings.update(0.2);
-    expect(m.scale.x).toBeGreaterThan(early);
+    expect(spread(m)).toBeCloseTo(0.32, 3);
     rings.update(0.15); // angle 0.47 < 0.5
     expect(m.visible).toBe(true);
     rings.update(0.05); // angle 0.52
@@ -231,9 +244,22 @@ describe('Rings', () => {
     rings.spawn(up, R * 100, R, 0xffffff);
     rings.update(Math.PI - 0.05); // just short of the antipode
     expect(meshes[0].visible).toBe(true);
-    expect(meshes[0].position.y).toBeLessThan(-R);
+    expect(spread(meshes[0])).toBeGreaterThan(Math.PI - 0.06);
     rings.update(0.05);
     expect(meshes[0].visible).toBe(false);
+  });
+
+  it('stays above the terrain all the way round the rock', () => {
+    const { rings, meshes } = make();
+    rings.spawn(new THREE.Vector3(1, 0.4, -0.3).normalize(), Math.PI * R, R, 0xffffff);
+    for (let i = 0; i < 30; i++) {
+      rings.update(0.1);
+      for (const p of points(meshes[0])) {
+        const above = p.length() - surfaceRadius(p);
+        expect(above).toBeGreaterThan(0.1);
+        expect(above).toBeLessThan(1.3);
+      }
+    }
   });
 
   it('uses a free ring first and clear() hides them all', () => {

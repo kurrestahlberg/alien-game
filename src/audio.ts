@@ -1,4 +1,4 @@
-const MUTE_KEY = 'lastrock.muted';
+const MUTE_KEY = 'phobos.muted';
 function storedMuted(): boolean {
   try {
     return localStorage.getItem(MUTE_KEY) === '1';

@@ -7,7 +7,7 @@ import type { Buff, HudApi, HudState, RadarBlip, Screen } from './hudapi';
 import { Input, type InputFrame } from './input';
 import { Pickups, isWeapon } from './pickups';
 import { Projectiles } from './projectiles';
-import { advance, anyTangent, chordDist, rotateTangent, tangentToward, toTangent } from './sphere';
+import { advance, anyTangent, chordDist, rotateTangent, surfaceHeight, surfaceRadius, tangentToward, toTangent } from './sphere';
 import { Stage, type Quality } from './stage';
 import { Swarm, type Alien } from './swarm';
 import { Turrets } from './turrets';
@@ -85,7 +85,7 @@ export class Game {
   private readonly god: boolean;
   private readonly startWave: number;
   private readonly bot = emptyFrame();
-  private best = Number(readStore('lastrock.best')) || 0;
+  private best = Number(readStore('phobos.best')) || 0;
 
   private last = 0;
   private stateAt = 0;
@@ -145,7 +145,7 @@ export class Game {
       onToggleQuality: () => this.setQuality(this.stage.quality === 'high' ? 'low' : 'high'),
       onToggleMute: () => this.toggleMute(),
     };
-    const saved = readStore('lastrock.quality');
+    const saved = readStore('phobos.quality');
     this.setQuality(saved === 'high' || saved === 'low' ? saved : this.input.isTouch ? 'low' : 'high', false);
     hud.setMuted(this.sfx.muted);
 
@@ -256,7 +256,7 @@ export class Game {
     const newBest = score > this.best;
     if (newBest) {
       this.best = score;
-      writeStore('lastrock.best', String(score));
+      writeStore('phobos.best', String(score));
     }
     this.sfx.intensity = 0;
     this.hud.gameOver({ score, kills: this.kills, wave: this.wave, best: this.best, newBest, rank: rankFor(score), time: this.time });
@@ -266,7 +266,7 @@ export class Game {
   private setQuality(q: Quality, save = true): void {
     this.stage.setQuality(q);
     this.hud.setQualityLabel(`Quality: ${q === 'high' ? 'High' : 'Low'}`);
-    if (save) writeStore('lastrock.quality', q);
+    if (save) writeStore('phobos.quality', q);
   }
 
   private toggleMute(): void {
@@ -357,7 +357,7 @@ export class Game {
     // A pickup collected above can kill too.
     this.processDeaths();
     this.swarm.compact();
-    this.stage.updateFx(dt);
+    this.stage.updateFx(dt, this.p);
   }
 
   private attract(dt: number): void {
@@ -367,11 +367,11 @@ export class Game {
     pushOut(this.stage.boulders, this.p, 1.2);
     toTangent(this.f, this.p);
     this.animateRanger(dt, 2.6, 0);
-    this.stage.updateFx(dt);
+    this.stage.updateFx(dt, this.p);
   }
 
   private draw(dt: number): void {
-    this.stage.orient(this.p, this.f);
+    this.stage.orient(this.p, this.f, dt);
     this.swarm.render();
     this.projectiles.render();
     const m = this.stage.ranger;
@@ -408,7 +408,7 @@ export class Game {
       speed = PLAYER.speed * PLAYER.dashSpeed;
       _d.copy(this.dashDir);
       toTangent(_d, p);
-      _v.copy(p).multiplyScalar(R + 0.3 + Math.random() * 1.2);
+      _v.copy(p).multiplyScalar(surfaceRadius(p) + 0.3 + Math.random() * 1.2);
       _w.copy(_d).multiplyScalar(-3);
       stage.particles.spawn(_v, _w, 0.3, 0.9, 1.5, 0.45, 0.35, 0, 2, -0.6);
     }
@@ -532,14 +532,17 @@ export class Game {
     stage.muzzleFlash(WEAPONS.flamer.color);
     const boost = this.buffs.overdrive > 0 ? 1.8 : 1;
     _r.crossVectors(f, p);
+    // Tilt the jet with the ground ahead, so it neither digs into a slope nor sails off a crest.
+    _v.copy(p).addScaledVector(f, 4 / R);
+    const climb = ((surfaceHeight(_v) - surfaceHeight(p)) / 4) * WEAPONS.flamer.speed;
     this.flameDebt += dt * 130 * stage.fx;
     for (; this.flameDebt >= 1; this.flameDebt--) {
       const w = WEAPONS.flamer;
       _d.copy(f);
       rotateTangent(_d, p, (Math.random() - 0.5) * 2 * w.spread);
       // Aimed slightly down so the jet follows the curve of the rock instead of leaving it.
-      _w.copy(_d).multiplyScalar(w.speed * (0.75 + Math.random() * 0.4)).addScaledVector(p, -3.4 + Math.random() * 1.8);
-      _v.copy(p).multiplyScalar(R + 1.05).addScaledVector(f, 1.2 + Math.random() * 0.3).addScaledVector(_r, 0.3);
+      _w.copy(_d).multiplyScalar(w.speed * (0.75 + Math.random() * 0.4)).addScaledVector(p, climb - 2.8 + Math.random() * 1.8);
+      _v.copy(p).multiplyScalar(surfaceRadius(p) + 1.05).addScaledVector(f, 1.2 + Math.random() * 0.3).addScaledVector(_r, 0.3);
       const heat = Math.random();
       stage.particles.spawn(_v, _w, 1.1, 0.2 + heat * 0.45, 0.04 + heat * 0.1, 0.4, w.life * (0.8 + Math.random() * 0.4), -1.5, 0.8, 3);
     }
@@ -672,10 +675,10 @@ export class Game {
     const s = this.stage;
     const reach = Math.PI * R;
     this.nukes.push({ id: ++this.nukeSeq, n: this.p.clone(), angle: 0 });
-    s.rings.spawn(this.p, reach, reach / NUKE_TIME, 0xbfe4ff, 2.5);
-    s.rings.spawn(this.p, reach, (reach / NUKE_TIME) * 0.93, 0x5090ff, 1.5);
-    s.flashes.flash(this.p, 3, 0xffffff, 600);
-    s.particles.burst(this.p, 1, Math.ceil(80 * s.fx), 0xbfe4ff, 14, 0.35, 0.8, 0, 0.2);
+    s.rings.spawn(this.p, reach, reach / NUKE_TIME, 0xbfe4ff, 1.3);
+    s.rings.spawn(this.p, reach, (reach / NUKE_TIME) * 0.93, 0x5090ff, 1);
+    s.flashes.flash(this.p, 3, 0xffffff, 320);
+    s.particles.burst(this.p, 1, Math.ceil(80 * s.fx), 0x90c8ff, 14, 0.25, 0.8, 0, 0.2);
     s.shake(1);
     this.sfx.nuke();
   }
@@ -730,7 +733,7 @@ export class Game {
     this.spawnCd = Math.max(0.12, 0.9 - 0.05 * this.wave);
     const boss = this.bossesToSpawn > 0;
     const kind = boss ? 'boss' : this.chooseKind();
-    randomAround(this.stage.boulders, this.p, 1.31, Math.PI, ALIENS[kind].radius, _v);
+    randomAround(this.stage.boulders, this.p, 1.15, Math.PI, ALIENS[kind].radius, _v);
     if (!this.swarm.spawn(kind, _v, this.wave)) return;
     if (boss) this.bossesToSpawn--;
     else this.toSpawn--;

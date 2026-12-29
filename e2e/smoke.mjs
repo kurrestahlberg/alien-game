@@ -73,7 +73,7 @@ try {
   for (let i = 0; i < 20 && (await read(page)).state !== 'gameover'; i++) await run(page, 30);
   s = await read(page);
   check(s.state === 'gameover', 'the ranger eventually dies and the run ends');
-  check(Number(await page.evaluate(() => localStorage.getItem('lastrock.best'))) > 0, 'best score is persisted');
+  check(Number(await page.evaluate(() => localStorage.getItem('phobos.best'))) > 0, 'best score is persisted');
   await page.close();
 
   // Phone-sized touch layout.

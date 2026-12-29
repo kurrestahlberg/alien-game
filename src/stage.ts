@@ -6,13 +6,18 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { R } from './config';
 import { Decals, FlashLights, Gibs, Particles, Rings } from './fx';
 import { buildRanger, type RangerModel } from './models';
-import { buildWorld, type Boulder } from './world';
+import { surfaceRadius } from './sphere';
+import { Environment, type Boulder } from './world';
 
 export type Quality = 'high' | 'low';
 
 const _m = new THREE.Matrix4();
 const _r = new THREE.Vector3();
 const _b = new THREE.Vector3();
+const _n = new THREE.Vector3();
+
+const LASER_POINTS = 40;
+const LASER_REACH = 13;
 
 /**
  * Everything that is drawn but has no rules of its own: renderer, camera,
@@ -25,6 +30,7 @@ export class Stage {
   readonly world = new THREE.Group();
   readonly camera = new THREE.PerspectiveCamera(60, 1, 0.1, 900);
   readonly ranger: RangerModel;
+  readonly env: Environment;
   readonly boulders: Boulder[];
   readonly particles = new Particles(6000);
   readonly decals = new Decals(700);
@@ -43,7 +49,11 @@ export class Stage {
   private composer: EffectComposer;
   private flashlight: THREE.SpotLight;
   private muzzleLight: THREE.PointLight;
+  private laserPos: THREE.BufferAttribute;
   private time = 0;
+  /** smoothed terrain heights around the ranger, relative to the ground underfoot */
+  private ahead = 0;
+  private behind = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -54,13 +64,13 @@ export class Stage {
 
     const { scene, world } = this;
     scene.add(world);
-    world.position.set(0, -R, 0);
-    this.boulders = buildWorld(world);
+    this.env = new Environment(world);
+    this.boulders = this.env.boulders;
     world.add(this.decals.mesh, this.gibs.mesh, this.particles.points);
     this.rings = new Rings(world, 16);
-    this.flashes = new FlashLights(world, 4);
+    this.flashes = new FlashLights(world, 3);
 
-    scene.add(new THREE.HemisphereLight(0x8296c8, 0x2a2024, 0.7));
+    scene.add(new THREE.HemisphereLight(0x7a88e0, 0x54304a, 0.95));
 
     this.flashlight = new THREE.SpotLight(0xfff0d8, 62, 34, 0.6, 0.7, 1.1);
     this.flashlight.position.set(0.25, 3, -0.6);
@@ -71,7 +81,7 @@ export class Stage {
     this.flashlight.shadow.normalBias = 0.04;
     scene.add(this.flashlight, this.flashlight.target);
 
-    const halo = new THREE.PointLight(0xa8c4ff, 22, 13, 1.7);
+    const halo = new THREE.PointLight(0xa8c4ff, 14, 13, 1.7);
     halo.position.set(0.8, 3.4, 1.8);
     this.muzzleLight = new THREE.PointLight(0xffffff, 0, 12, 1.6);
     this.muzzleLight.position.set(0.3, 1.5, -1.9);
@@ -81,22 +91,20 @@ export class Stage {
     scene.add(this.ranger.root);
 
     // The sight follows the ground's curve, because bolts do.
-    const N = 40;
-    const lp = new Float32Array(N * 3);
+    const N = LASER_POINTS;
     const lc = new Float32Array(N * 3);
     for (let i = 0; i < N; i++) {
-      const a = 0.12 + (i / (N - 1)) * 0.85;
-      lp[i * 3 + 1] = (R + 1.05) * Math.cos(a) - R;
-      lp[i * 3 + 2] = -(R + 1.05) * Math.sin(a);
       const k = 0.5 * (1 - i / (N - 1));
       lc[i * 3] = k;
       lc[i * 3 + 1] = k * 0.12;
       lc[i * 3 + 2] = k * 0.1;
     }
     const lg = new THREE.BufferGeometry();
-    lg.setAttribute('position', new THREE.BufferAttribute(lp, 3));
+    this.laserPos = new THREE.BufferAttribute(new Float32Array(N * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    lg.setAttribute('position', this.laserPos);
     lg.setAttribute('color', new THREE.BufferAttribute(lc, 3));
     this.laser = new THREE.Line(lg, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    this.laser.frustumCulled = false;
     scene.add(this.laser);
 
     const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
@@ -112,7 +120,8 @@ export class Stage {
     this.quality = q;
     this.fx = q === 'high' ? 1 : 0.5;
     this.flashlight.castShadow = q === 'high';
-    this.flashes.lights.forEach((l, i) => (l.visible = q === 'high' || i < 2));
+    this.flashes.lights.forEach((l, i) => (l.visible = q === 'high' || i < 1));
+    this.env.setQuality(q === 'high');
     this.resize();
   }
 
@@ -128,6 +137,7 @@ export class Stage {
     this.camera.fov = this.camera.aspect < 1 ? 75 : 60;
     this.camera.updateProjectionMatrix();
     this.particles.setScale(h * ratio, this.camera.fov);
+    this.env.setPointScale((h * ratio * 0.5) / Math.tan((this.camera.fov * Math.PI) / 360));
   }
 
   shake(amount: number): void {
@@ -140,15 +150,33 @@ export class Stage {
     (this.ranger.muzzle.material as THREE.MeshBasicMaterial).color.setRGB(color[0], color[1], color[2]);
   }
 
-  /** Orient the rock so that `p` is under the ranger's feet and `f` points away from the camera. */
-  orient(p: THREE.Vector3, f: THREE.Vector3): void {
+  /** Orient the rock so that the ground at `p` is under the ranger's feet and `f` points away from the camera. */
+  orient(p: THREE.Vector3, f: THREE.Vector3, dt: number): void {
     _r.crossVectors(f, p);
     _m.makeBasis(_r, p, _b.copy(f).negate());
     this.world.quaternion.setFromRotationMatrix(_m).invert();
+    const ground = surfaceRadius(p);
+    this.world.position.y = -ground;
+
+    // Terrain near the ranger steers the flashlight and camera; smoothed, so bumps do not jerk the view.
+    const rise = (dist: number) => surfaceRadius(_n.copy(p).addScaledVector(f, Math.tan(dist / R))) - ground;
+    const k = Math.min(1, dt * 5);
+    this.ahead += ((rise(5) + rise(8)) / 2 - this.ahead) * k;
+    this.behind += (Math.max(rise(-3), rise(-6), 0) - this.behind) * k;
+    this.flashlight.target.position.y = -1.7 + this.ahead * 0.9;
+
+    for (let i = 0; i < LASER_POINTS; i++) {
+      const a = (1.5 + (i / (LASER_POINTS - 1)) * LASER_REACH) / R;
+      _n.copy(p).multiplyScalar(Math.cos(a)).addScaledVector(f, Math.sin(a));
+      const r = surfaceRadius(_n) + 1.05;
+      this.laserPos.setXYZ(i, 0, r * Math.cos(a) - ground, -r * Math.sin(a));
+    }
+    this.laserPos.needsUpdate = true;
   }
 
   /** Advance effects by simulation time. */
-  updateFx(dt: number): void {
+  updateFx(dt: number, p: THREE.Vector3): void {
+    this.env.update(p, dt);
     this.particles.update(dt);
     this.gibs.update(dt);
     this.rings.update(dt);
@@ -174,10 +202,10 @@ export class Stage {
     const t = this.time;
     cam.position.set(
       s * 0.4 * Math.sin(t * 61),
-      5.5 + 8 * k + s * 0.35 * Math.sin(t * 73 + 1),
+      5.5 + 8 * k + this.behind * 0.8 + s * 0.35 * Math.sin(t * 73 + 1),
       8.5 - 3 * k,
     );
-    cam.lookAt(0, 0.8, -5 + 2 * k);
+    cam.lookAt(0, 0.8 + this.ahead * 0.35 + this.behind * 0.3, -5 + 2 * k);
     cam.rotateZ(s * 0.05 * Math.sin(t * 53 + 2));
     if (this.quality === 'high') this.composer.render();
     else this.renderer.render(this.scene, cam);
