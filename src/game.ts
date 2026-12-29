@@ -2,9 +2,12 @@ import * as THREE from 'three';
 import { Sfx } from './audio';
 import { botFrame, emptyFrame } from './bot';
 import { ALIENS, ALIEN_KINDS, DURATION, PLAYER, POWERUPS, R, WEAPONS, WEAPON_ORDER, rankFor, type AlienKind, type PickupKind, type PowerId, type WeaponId } from './config';
+import { P } from './fx';
+import { MORNING, daylight } from './daylight';
 import { Hud } from './hud';
 import type { Buff, HudApi, HudState, RadarBlip, Screen } from './hudapi';
 import { Input, type InputFrame } from './input';
+import { poseRanger } from './models';
 import { Pickups, isWeapon } from './pickups';
 import { Projectiles } from './projectiles';
 import { advance, anyTangent, chordDist, rotateTangent, surfaceHeight, surfaceRadius, tangentToward, toTangent } from './sphere';
@@ -201,6 +204,7 @@ export class Game {
     this.clearRock();
     this.p.copy(START_P);
     this.f.copy(START_F);
+    daylight.setPhase(MORNING, this.p);
     this.stage.pitch = 0.5;
     this.hp = this.maxHp;
     this.dead = false;
@@ -410,7 +414,9 @@ export class Game {
       toTangent(_d, p);
       _v.copy(p).multiplyScalar(surfaceRadius(p) + 0.3 + Math.random() * 1.2);
       _w.copy(_d).multiplyScalar(-3);
-      stage.particles.spawn(_v, _w, 0.3, 0.9, 1.5, 0.45, 0.35, 0, 2, -0.6);
+      stage.particles.spawn(_v, _w, 0.5, 1.5, 2.6, 0.3, 0.22, 0, 2, -0.6, P.Glow, 0.5);
+      _v.copy(p).multiplyScalar(surfaceRadius(p) + 0.15);
+      stage.particles.spawn(_v, _w, 0.4, 0.37, 0.35, 0.55, 0.7, 0, 2, 1.8, P.Dust, 0.5);
     }
     if (speed > 0) {
       advance(p, _d, speed * dt, f);
@@ -443,6 +449,7 @@ export class Game {
     this.recoil = Math.max(0, this.recoil - dt * 8);
     m.gunArm.position.z = this.recoil * 0.16;
     m.gunArm.rotation.x = this.recoil * 0.07;
+    poseRanger(m, this.stride, amp, this.lean);
     const heat = this.stage.muzzleHeat;
     (m.muzzle.material as THREE.MeshBasicMaterial).opacity = heat;
     m.muzzle.scale.setScalar(0.6 + heat * 0.7);
@@ -465,11 +472,11 @@ export class Game {
     this.dead = true;
     this.deadFor = 0;
     s.ranger.root.visible = s.laser.visible = false;
-    s.particles.burst(this.p, 1, Math.ceil(90 * s.fx), 0xff3010, 9, 0.6, 1.1);
-    s.particles.burst(this.p, 1, Math.ceil(50 * s.fx), 0xffa040, 6, 0.9, 0.7, -2);
+    s.particles.explosion(this.p, 3, s.fx, false);
+    s.particles.blood(this.p, 1, Math.ceil(70 * s.fx), 0x991108, 8, 0.45);
     s.gibs.spawn(this.p, 1, 14, 0xc8ccd4, 8, 1.4);
     s.gibs.spawn(this.p, 1, 12, 0x991108, 7, 1.2);
-    s.decals.add(this.p, 2.4, 0x991108, 0.4);
+    s.decals.add(this.p, 2.4, 0x991108, 0.8);
     s.flashes.flash(this.p, 1.5, 0xff6030, 260);
     s.rings.spawn(this.p, 7, 15, 0xff5530);
     s.shake(1);
@@ -543,8 +550,13 @@ export class Game {
       // Aimed slightly down so the jet follows the curve of the rock instead of leaving it.
       _w.copy(_d).multiplyScalar(w.speed * (0.75 + Math.random() * 0.4)).addScaledVector(p, climb - 2.8 + Math.random() * 1.8);
       _v.copy(p).multiplyScalar(surfaceRadius(p) + 1.05).addScaledVector(f, 1.2 + Math.random() * 0.3).addScaledVector(_r, 0.3);
-      const heat = Math.random();
-      stage.particles.spawn(_v, _w, 1.1, 0.2 + heat * 0.45, 0.04 + heat * 0.1, 0.4, w.life * (0.8 + Math.random() * 0.4), -1.5, 0.8, 3);
+      stage.particles.jet(_v, _w, w.life);
+    }
+    if (Math.random() < dt * 2.5) {
+      // Scorch the ground where the jet licks it.
+      _v.copy(p);
+      advance(_v, rotateTangent(_d.copy(f), p, (Math.random() - 0.5) * 0.5), 3 + Math.random() * 3);
+      stage.decals.add(_v, 0.8 + Math.random() * 0.5, 0, 1, 'soot');
     }
     for (const a of this.swarm.list) {
       if (a.dead) continue;
@@ -575,10 +587,8 @@ export class Game {
     const pd = chordDist(this.p, n);
     if (playerDamage > 0 && pd < radius + PLAYER.radius) this.hurtPlayer(playerDamage * (1 - 0.5 * Math.min(1, pd / radius)));
 
-    const k = s.fx * (small ? 0.25 : 1);
-    s.particles.burst(n, 0.5, Math.ceil(26 * k), color, radius * 1.5, small ? 0.7 : 1.3, 0.5, -3, 0.5);
-    s.particles.burst(n, 0.5, Math.ceil(30 * k), 0xffc060, radius * 3, 0.16, 0.7, 12);
-    if (!small || Math.random() < 0.25) s.decals.add(n, radius * 0.55, 0x0a0806);
+    s.particles.explosion(n, radius, s.fx, small);
+    if (!small || Math.random() < 0.25) s.decals.add(n, radius * 0.6, 0, 1, 'soot');
     s.flashes.flash(n, 1.4, color, small ? 40 : 200);
     if (!small) {
       s.rings.spawn(n, radius * 1.15, radius * 3.4, color);
@@ -605,13 +615,16 @@ export class Game {
     const size = def.radius;
     const big = a.kind === 'brute' || a.kind === 'boss';
     const fx = s.fx * crowd;
-    s.particles.burst(n, size, Math.ceil((8 + size * 18) * fx), def.blood, 3.5 + size * 2.5, 0.32 + size * 0.2, 0.7);
-    s.gibs.spawn(n, size * 0.8, Math.max(2, Math.ceil((2 + size * 6) * fx)), def.blood, 4 + size * 1.5, 0.7 + size * 0.55);
+    // Everything is flung the way the last hit was going.
+    const dir = a.kb.lengthSq() > 0.5 ? _w.copy(a.kb).normalize() : undefined;
+    s.particles.blood(n, size, Math.ceil((10 + size * 20) * fx), def.blood, 3.5 + size * 2.5, 0.3 + size * 0.2, dir);
+    s.gibs.spawn(n, size * 0.8, Math.max(2, Math.ceil((2 + size * 6) * fx)), def.blood, 4 + size * 1.5, 0.7 + size * 0.55, dir);
     const splats = big ? 3 : 1 + Math.floor(Math.random() * 2);
     for (let k = 0; k < splats; k++) {
       _v.copy(n);
-      if (k) advance(_v, rotateTangent(anyTangent(_v, _d), _v, Math.random() * 6.3), size * (0.6 + Math.random()));
-      s.decals.add(_v, size * (1.1 + Math.random() * 0.7) * (k ? 0.6 : 1), def.blood, 0.32 + Math.random() * 0.12);
+      // A pool under the body, then spatter thrown outward from it.
+      if (k) advance(_v, rotateTangent(dir ? _d.copy(dir) : anyTangent(_v, _d), _v, (Math.random() - 0.5) * (dir ? 1 : 6.3)), size * (0.8 + Math.random()));
+      s.decals.add(_v, size * (1.2 + Math.random() * 0.7) * (k ? 0.85 : 1), def.blood, 0.7 + Math.random() * 0.3, k ? 'spatter' : 'pool', k ? _d : dir);
     }
     this.sfx.squish(big);
     if (a.kind === 'boss') {
@@ -642,7 +655,7 @@ export class Game {
     this.debug.collected++;
     this.sfx.pickup();
     const s = this.stage;
-    s.particles.burst(this.p, 0.8, Math.ceil(20 * s.fx), Pickups.color(kind).getHex(), 4, 0.22, 0.6, 2);
+    s.particles.burst(this.p, 0.8, Math.ceil(20 * s.fx), Pickups.color(kind).getHex(), 4, 0.13, 0.6, 2, 0.6, P.Ember);
     if (isWeapon(kind)) {
       const w = WEAPONS[kind];
       this.ammo[kind] += w.ammo;
@@ -678,7 +691,7 @@ export class Game {
     s.rings.spawn(this.p, reach, reach / NUKE_TIME, 0xbfe4ff, 1.3);
     s.rings.spawn(this.p, reach, (reach / NUKE_TIME) * 0.93, 0x5090ff, 1);
     s.flashes.flash(this.p, 3, 0xffffff, 320);
-    s.particles.burst(this.p, 1, Math.ceil(80 * s.fx), 0x90c8ff, 14, 0.25, 0.8, 0, 0.2);
+    s.particles.burst(this.p, 1, Math.ceil(80 * s.fx), 0x90c8ff, 14, 0.14, 0.8, 0, 0.2, P.Spark);
     s.shake(1);
     this.sfx.nuke();
   }
@@ -824,6 +837,16 @@ export class Game {
       advance(_v, _d, dist);
       if (!insideBoulder(this.stage.boulders, _v, 0.5)) this.swarm.spawn(kind, _v, this.wave);
     }
+  }
+
+  /** Direction of the sun in the rock's frame. */
+  get sunDir(): THREE.Vector3 {
+    return daylight.sun.clone();
+  }
+
+  /** Set the time of day: at the start point 0 is noon, 0.25 dusk, 0.5 midnight and 0.75 dawn. */
+  debugSetDayPhase(phase: number): void {
+    daylight.setPhase(phase, this.p);
   }
 
   /** Run `seconds` of play at 60 ticks/s without rendering, driven by the bot or a fixed input. */

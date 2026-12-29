@@ -1,7 +1,8 @@
 import * as THREE from 'three';
+import { ALIEN_HEIGHT, ALIEN_LOOK, buildAlienGeometry, type Detail } from './char-aliens';
+import { alienMaterials } from './char-materials';
 import { ALIENS, ALIEN_KINDS, R, type AlienDef, type AlienKind } from './config';
 import type { Game } from './game';
-import { buildAlienGeometry } from './models';
 import { advance, anyTangent, chordDist, randomUnit, rotateTangent, surfaceMatrix, surfaceRadius, tangentToward, toTangent } from './sphere';
 import { pushOut } from './world';
 
@@ -39,22 +40,34 @@ export interface Alien {
   nukeId: number;
 }
 
-interface KindMeshes {
-  body: THREE.InstancedMesh;
-  legsA: THREE.InstancedMesh;
-  legsB: THREE.InstancedMesh;
-  glow: THREE.InstancedMesh;
-  height: number;
-  count: number;
+/** Every alien of one kind at one level of detail: a single draw call, animated in the vertex shader. */
+interface Herd {
+  mesh: THREE.InstancedMesh;
+  /** gait phase, age, glow, excitement; see char-materials.ts */
+  anim: THREE.InstancedBufferAttribute;
+  built: boolean;
 }
+
+/** Within this many metres of the ranger the fine models are drawn. Big crowds pull it in to half. */
+const LOD_DIST: Record<AlienKind, number> = { crawler: 9, skitter: 9, spitter: 9, bloater: 10, brute: 13, boss: 24 };
+/** Deep enough that no hill between the camera and an alien is assumed to be taller than it is. */
+const HORIZON_R = R - 1.5;
+/** Leg cycles per unit of `Alien.phase`, chosen so that planted feet do not slide. */
+const CADENCE = Object.fromEntries(
+  ALIEN_KINDS.map((k) => [k, Math.PI / (2 * ALIEN_LOOK[k].gait.stride * 4.2 * Math.sqrt(ALIENS[k].scale))]),
+) as Record<AlienKind, number>;
 
 const _d = new THREE.Vector3();
 const _t = new THREE.Vector3();
 const _x = new THREE.Vector3();
 const _leg = new THREE.Vector3();
+const _eye = new THREE.Vector3();
+const _lod = {} as Record<AlienKind, number>;
 const _m = new THREE.Matrix4();
 const _c = new THREE.Color();
-const _g = new THREE.Color();
+
+const BOTH: readonly Detail[] = ['high', 'low'];
+const LOW: readonly Detail[] = ['low'];
 
 const isHeavy = (a: Alien) => a.kind === 'brute' || a.kind === 'boss';
 
@@ -62,46 +75,46 @@ export class Swarm {
   readonly list: Alien[] = [];
   readonly deaths: Alien[] = [];
   private pool: Alien[] = [];
-  private meshes = {} as Record<AlienKind, KindMeshes>;
+  private herds = {} as Record<AlienKind, Record<Detail, Herd>>;
 
   constructor(private game: Game, parent: THREE.Object3D) {
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.6 });
-    // A coloured edge light, strongest on facets turned away from the camera, keeps silhouettes legible in the dark.
-    mat.onBeforeCompile = (sh) => {
-      sh.fragmentShader = sh.fragmentShader.replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        float rim = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 2.0);
-        totalEmissiveRadiance += (vec3(0.10, 0.16, 0.42) + diffuseColor.rgb * 1.3) * rim * 0.55;`,
-      );
-    };
-    const glowMat = new THREE.MeshBasicMaterial({ vertexColors: true });
     for (const kind of ALIEN_KINDS) {
-      const geo = buildAlienGeometry(kind);
-      const make = (g: THREE.BufferGeometry, m: THREE.Material, shadow: boolean) => {
-        const im = new THREE.InstancedMesh(g, m, ALIENS[kind].cap);
-        im.frustumCulled = false;
-        im.castShadow = shadow;
-        im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(ALIENS[kind].cap * 3).fill(1), 3).setUsage(THREE.DynamicDrawUsage);
-        im.count = 0;
-        im.visible = false;
-        parent.add(im);
-        return im;
+      const make = (detail: Detail): Herd => {
+        const cap = ALIENS[kind].cap;
+        const mats = alienMaterials(ALIEN_LOOK[kind], detail === 'low', ALIENS[kind].scale / (2 * R));
+        const mesh = new THREE.InstancedMesh(new THREE.BufferGeometry(), mats.surface, cap);
+        mesh.customDepthMaterial = mats.depth;
+        mesh.customDistanceMaterial = mats.distance;
+        mesh.frustumCulled = false;
+        mesh.castShadow = true;
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3).fill(1), 3).setUsage(THREE.DynamicDrawUsage);
+        mesh.count = 0;
+        mesh.visible = false;
+        parent.add(mesh);
+        return { mesh, anim: new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4).setUsage(THREE.DynamicDrawUsage), built: false };
       };
-      this.meshes[kind] = {
-        body: make(geo.body, mat, true),
-        legsA: make(geo.legsA, mat, true),
-        legsB: make(geo.legsB, mat, true),
-        glow: make(geo.glow, glowMat, false),
-        height: geo.height,
-        count: 0,
-      };
+      this.herds[kind] = { high: make('high'), low: make('low') };
+    }
+  }
+
+  /**
+   * Sculpt whatever the current quality preset needs. Runs on the first frame
+   * drawn, once the preset is known, so phones never build the fine models.
+   */
+  private sculpt(details: readonly Detail[]): void {
+    for (const kind of ALIEN_KINDS) for (const detail of details) {
+      const h = this.herds[kind][detail];
+      if (h.built) continue;
+      h.built = true;
+      const geo = buildAlienGeometry(kind, detail).merged;
+      geo.setAttribute('aAnim', h.anim);
+      h.mesh.geometry = geo;
     }
   }
 
   height(a: Alien): number {
-    return this.meshes[a.kind].height * a.def.scale;
+    return ALIEN_HEIGHT[a.kind] * a.def.scale;
   }
 
   countOf(kind: AlienKind): number {
@@ -340,17 +353,44 @@ export class Swarm {
     return best;
   }
 
-  /** Write every alien's transform into the instanced meshes. */
+  /** How far a wide-legged alien has to sink for its feet to reach the ground around it (looks only). */
+  private settle(a: Alien): number {
+    const reach = (a.def.scale * (a.kind === 'boss' ? 0.95 : 0.6)) / R;
+    _t.crossVectors(a.n, a.fwd);
+    let sum = 0;
+    for (let i = 0; i < 4; i++) {
+      const s = i & 1 ? reach * 0.75 : -reach * 0.75, f = i & 2 ? reach * 0.65 : -reach * 0.65;
+      sum += surfaceRadius(_x.copy(a.n).addScaledVector(_t, s).addScaledVector(a.fwd, f).normalize());
+    }
+    return Math.max(-0.22 * a.def.scale, Math.min(0, sum / 4 - surfaceRadius(a.n)));
+  }
+
+  /** Write every alien's transform and animation state into the instanced meshes. */
   render(): void {
-    for (const k of ALIEN_KINDS) this.meshes[k].count = 0;
-    const p = this.game.p;
+    const { p, stage } = this.game;
+    const fine = stage.quality === 'high';
+    // Direction and horizon of the camera as seen from the rock's centre.
+    const cam = stage.camera.position;
+    _eye.copy(p).multiplyScalar(surfaceRadius(p) + cam.y).addScaledVector(this.game.f, -cam.z);
+    const horizon = Math.acos(Math.min(1, HORIZON_R / _eye.length())) + 0.05;
+    this.sculpt(fine ? BOTH : LOW);
+    const crowd = Math.min(1, Math.max(0.5, 50 / (this.list.length + 1)));
+    for (const k of ALIEN_KINDS) {
+      this.herds[k].high.mesh.count = this.herds[k].low.mesh.count = 0;
+      _lod[k] = Math.cos((LOD_DIST[k] * crowd) / R);
+    }
     for (const a of this.list) {
       if (a.dead) continue;
-      const ms = this.meshes[a.kind];
-      const i = ms.count++;
+      // Skip what the rock itself hides: past the camera's horizon by more than the alien's height can make up for.
+      const top = surfaceRadius(a.n) + this.height(a) * 1.4;
+      if (a.n.angleTo(_eye) > horizon + Math.acos(Math.min(1, HORIZON_R / top))) continue;
+      const herd = this.herds[a.kind][fine && a.n.dot(p) > _lod[a.kind] ? 'high' : 'low'];
+      const { mesh, anim } = herd;
+      const i = mesh.count++;
       toTangent(a.fwd, a.n);
       let scale = a.def.scale;
-      let glow = a.kind === 'boss' ? 1.8 : 2.4;
+      // Eyes are what gives an alien away at night; a skitter's are tiny.
+      let glow = a.kind === 'boss' ? 1.8 : a.kind === 'skitter' ? 4.5 : 2.4;
       if (a.kind === 'bloater') {
         const near = Math.max(0, 1 - chordDist(a.n, p) / 6);
         const pulse = Math.sin(a.age * (4 + 22 * near));
@@ -358,39 +398,25 @@ export class Swarm {
         glow = 1.6 + pulse * 0.9 + near * 1.6 * (pulse > 0 ? 1 : 0);
       }
       const rise = Math.min(1, a.emerge / EMERGE);
-      const h = -(1 - rise) * ms.height * a.def.scale * 1.05;
-      surfaceMatrix(_m, a.n, a.fwd, h + Math.abs(Math.sin(a.phase)) * 0.07 * scale, scale);
-      ms.body.setMatrixAt(i, _m);
-      ms.glow.setMatrixAt(i, _m);
-      const swing = 0.35 * Math.sin(a.phase);
-      surfaceMatrix(_m, a.n, rotateTangent(_leg.copy(a.fwd), a.n, swing), h, scale);
-      ms.legsA.setMatrixAt(i, _m);
-      surfaceMatrix(_m, a.n, rotateTangent(_leg.copy(a.fwd), a.n, -swing), h, scale);
-      ms.legsB.setMatrixAt(i, _m);
+      const settle = isHeavy(a) ? this.settle(a) : 0;
+      surfaceMatrix(_m, a.n, a.fwd, settle - (1 - rise) * this.height(a) * 1.05, scale);
+      mesh.setMatrixAt(i, _m);
+      // While climbing out of the ground the legs scrabble in place.
+      const phase = (a.phase * CADENCE[a.kind] + rise * 14) % (Math.PI * 2);
+      anim.setXYZW(i, phase, a.age, a.flash > 0 ? 4 : glow, a.melee > 0 || a.charge > 0 ? 1 : 0);
 
-      if (a.flash > 0) _c.setRGB(4, 4, 4);
+      if (a.flash > 0) _c.setRGB(2.5, 2.5, 2.5);
       else if (a.burn > 0) _c.setRGB(3 + Math.sin(a.age * 40), 1.3, 0.5);
       else if (a.charge > 0) _c.setRGB(2.4, 1, 1);
       else _c.setRGB(1, 1, 1);
-      ms.body.setColorAt(i, _c);
-      ms.legsA.setColorAt(i, _c);
-      ms.legsB.setColorAt(i, _c);
-      ms.glow.setColorAt(i, _g.setScalar(a.flash > 0 ? 4 : glow));
+      mesh.setColorAt(i, _c);
     }
-    for (const k of ALIEN_KINDS) {
-      const ms = this.meshes[k];
-      this.commit(ms.body, ms.count);
-      this.commit(ms.legsA, ms.count);
-      this.commit(ms.legsB, ms.count);
-      this.commit(ms.glow, ms.count);
+    for (const k of ALIEN_KINDS) for (const d of BOTH) {
+      const { mesh, anim } = this.herds[k][d];
+      mesh.visible = mesh.count > 0;
+      if (!mesh.count) continue;
+      mesh.receiveShadow = fine;
+      mesh.instanceMatrix.needsUpdate = mesh.instanceColor!.needsUpdate = anim.needsUpdate = true;
     }
-  }
-
-  private commit(m: THREE.InstancedMesh, count: number): void {
-    m.count = count;
-    m.visible = count > 0;
-    if (!count) return;
-    m.instanceMatrix.needsUpdate = true;
-    m.instanceColor!.needsUpdate = true;
   }
 }

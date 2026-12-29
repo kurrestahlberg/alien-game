@@ -1,4 +1,3 @@
-// @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { R } from './config';
@@ -6,10 +5,7 @@ import { Decals } from './fx';
 import { surfaceRadius } from './sphere';
 import { CRATERS } from './terrain';
 
-// happy-dom has no canvas 2D context; splatTexture() only needs these calls.
 beforeEach(() => {
-  const ctx = { fillStyle: '', beginPath() {}, arc() {}, fill() {} };
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as never);
   let k = 0;
   vi.spyOn(Math, 'random').mockImplementation(() => (k = (k + 0.618034) % 1));
 });
@@ -38,8 +34,12 @@ describe('Decals', () => {
       for (const v of vertsOf(d, i)) expect(v.length() - surfaceRadius(v)).toBeCloseTo(0.05, 3);
     }
     const c = d.mesh.geometry.getAttribute('color');
-    expect(c.getX(0)).toBeCloseTo(0.5, 5);
-    expect(c.getY(0)).toBe(0);
+    expect(c.getX(0)).toBeGreaterThan(c.getY(0) * 4);
+    const normals = d.mesh.geometry.getAttribute('normal');
+    for (let i = 0; i < 4 * VERTS; i++) {
+      const v = new THREE.Vector3().fromBufferAttribute(normals, i);
+      expect(v.length()).toBeCloseTo(1, 4);
+    }
   });
 
   it('covers the requested size, centred on n', () => {
@@ -59,6 +59,51 @@ describe('Decals', () => {
     expect(d.mesh.geometry.drawRange.count).toBe(3 * CELLS_INDEX);
     expect(dirOf(d, 0).x).toBeCloseTo(-1, 5);
     expect(dirOf(d, 1).y).toBeCloseTo(1, 5);
+  });
+
+  it('takes each kind from its own row of the atlas, soot for near-black', () => {
+    const d = new Decals(8);
+    const n = new THREE.Vector3(0, 1, 0);
+    d.add(n, 1, 0xa01818);
+    d.add(n, 1, 0xa01818, 1, 'spatter');
+    d.add(n, 1, 0xa01818, 1, 'drops');
+    d.add(n, 1, 0x0a0806);
+    const uv = d.mesh.geometry.getAttribute('uv');
+    const splat = d.mesh.geometry.getAttribute('aSplat');
+    for (let i = 0; i < 4; i++) {
+      for (let k = 0; k < VERTS; k++) {
+        expect(uv.getY(i * VERTS + k)).toBeGreaterThanOrEqual(i / 4);
+        expect(uv.getY(i * VERTS + k)).toBeLessThanOrEqual((i + 1) / 4);
+      }
+      expect(splat.getY(i * VERTS)).toBe(i === 3 ? 1 : 0);
+    }
+  });
+
+  it('points spatter along the hit and remembers when it fell', () => {
+    const d = new Decals(2);
+    d.tick(3);
+    const n = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3(1, 0, 0);
+    d.add(n, 1.5, 0xa01818, 1, 'spatter', dir);
+    const v = vertsOf(d, 0);
+    // The patch's +V side lies further along `dir`.
+    expect(v[22].clone().sub(v[2]).normalize().dot(dir)).toBeGreaterThan(0.95);
+    expect(d.mesh.geometry.getAttribute('aSplat').getX(0)).toBe(3);
+  });
+
+  it('faces outward, so front-face rendering shows it', () => {
+    const d = new Decals(1);
+    d.add(new THREE.Vector3(0, 1, 0), 1, 0xa01818);
+    const v = vertsOf(d, 0);
+    const [a, b, c] = Array.from(d.mesh.geometry.getIndex()!.array.slice(0, 3)).map((i) => v[i]);
+    expect(b.clone().sub(a).cross(c.clone().sub(a)).y).toBeGreaterThan(0);
+  });
+
+  it('swaps to an unglossy material and smaller atlas on low quality', () => {
+    const d = new Decals(1);
+    d.setQuality(true);
+    expect(d.mesh.material).toBeInstanceOf(THREE.MeshLambertMaterial);
+    d.setQuality(false);
+    expect(d.mesh.material).toBeInstanceOf(THREE.MeshStandardMaterial);
   });
 
   it('clear() empties the buffer and restarts at the first slot', () => {

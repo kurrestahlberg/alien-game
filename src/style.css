@@ -146,6 +146,14 @@ body {
   height: 132px;
 }
 
+/* Soft shade under the corner readouts: by day the ground behind them is bright. */
+#vitals::before, #arsenal::before {
+  content: '';
+  position: absolute;
+  inset: -40px -110px -60px;
+  z-index: -1;
+  background: radial-gradient(closest-side, rgba(2, 5, 12, 0.7), rgba(2, 5, 12, 0.5) 60%, transparent);
+}
 #vitals {
   position: absolute;
   left: calc(var(--gap) + var(--sal));

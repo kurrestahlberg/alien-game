@@ -23,6 +23,7 @@ An original homage to Wah-Software / RedLynx's freeware top-down shooters *Alien
 - **Aliens:** Crawler, Skitter, Spitter, Bloater, Brute, and the Matriarch boss.
 - **Weapons:** Pulse Rifle (unlimited ammo), Scatter Gun, Minigun, Flamethrower, Grenade Launcher, Orbital Lance.
 - **Power-ups:** Medkit, Shield, Sentry gun, Explosive rounds, Overdrive, Boosters, Shockwave.
+- **Day and night:** the rock turns once every three and a half minutes. Days are bright; at night there is little but your torch, the glow of alien eyes, and whatever you set on fire.
 - Combo multiplier, radar, ranks and a locally saved best score.
 
 ## Development
