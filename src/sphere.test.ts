@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Matrix4, Vector3 } from 'three';
 import { R } from './config';
-import { advance, arcDist, rotateTangent, surfaceMatrix, tangentToward } from './sphere';
+import { advance, arcDist, rotateTangent, surfaceHeight, surfaceMatrix, tangentToward } from './sphere';
 
 const start = () => ({ n: new Vector3(0, 1, 0), d: new Vector3(0, 0, 1) });
 
@@ -60,11 +60,12 @@ describe('sphere helpers', () => {
     expect(d.dot(before)).toBeCloseTo(0, 10);
   });
 
-  it('surfaceMatrix places the origin at R + height along n', () => {
+  it('surfaceMatrix stands things on the terrain, upright along n', () => {
     const n = new Vector3(1, 1, 0).normalize();
     const fwd = tangentToward(n, new Vector3(0, 0, 1), new Vector3());
     const m = surfaceMatrix(new Matrix4(), n, fwd, 2, 3);
     const origin = new Vector3().applyMatrix4(m);
-    expect(origin.distanceTo(n.clone().multiplyScalar(R + 2))).toBeLessThan(1e-8);
+    expect(origin.distanceTo(n.clone().multiplyScalar(R + surfaceHeight(n) + 2))).toBeLessThan(1e-8);
+    expect(new Vector3().setFromMatrixColumn(m, 1).normalize().dot(n)).toBeCloseTo(1, 10);
   });
 });

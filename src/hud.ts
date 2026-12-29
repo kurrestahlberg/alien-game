@@ -1,7 +1,7 @@
 import { WEAPONS, WEAPON_ORDER, type WeaponId } from './config';
 import type { Buff, GameOverStats, HudApi, HudCallbacks, HudState, RadarBlip, Screen } from './hudapi';
 
-const BEST_KEY = 'lastrock.best';
+const BEST_KEY = 'phobos.best';
 const noop = () => {};
 
 function el<T extends HTMLElement = HTMLElement>(id: string): T {

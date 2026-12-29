@@ -1,5 +1,5 @@
-/** Radius of the rock, in metres. Small enough that a lap takes ~11 seconds. */
-export const R = 13;
+/** Mean radius of the rock, in metres; terrain.ts adds hills and craters to it. A lap takes about 14 seconds. */
+export const R = 16.5;
 
 export const PLAYER = {
   speed: 7.2,

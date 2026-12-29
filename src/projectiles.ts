@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { R, WEAPONS, type WeaponId } from './config';
 import type { Game } from './game';
-import { advance, chordDist, rotateTangent, surfaceMatrix } from './sphere';
+import { advance, chordDist, rotateTangent, surfaceMatrix, surfaceRadius } from './sphere';
 import type { Alien } from './swarm';
 
 type ShotKind = 'bolt' | 'grenade' | 'lance' | 'acid';
@@ -34,7 +34,6 @@ const _s = new THREE.Vector3();
 const _n = new THREE.Vector3();
 const _d = new THREE.Vector3();
 const _v = new THREE.Vector3();
-const _scale = new THREE.Matrix4();
 
 /** Bolts, grenades, lances and acid, all flying along great circles. */
 export class Projectiles {
@@ -160,7 +159,7 @@ export class Projectiles {
     let stop = Infinity;
     if (s.kind !== 'lance') {
       for (const b of fx.boulders) {
-        if (s.h > b.r * 1.35) continue;
+        if (s.h > b.h) continue;
         const t = this.sweep(s, b.n, b.r * 0.95, arc);
         if (t >= 0 && t < stop) stop = t;
       }
@@ -214,7 +213,7 @@ export class Projectiles {
     s.travel += s.speed * dt;
     if (s.kind === 'grenade' || s.kind === 'acid') {
       if (Math.random() < dt * 45 * fx.fx) {
-        _v.copy(s.n).multiplyScalar(R + s.h);
+        _v.copy(s.n).multiplyScalar(surfaceRadius(s.n) + s.h);
         const g = s.kind === 'acid';
         fx.particles.spawn(_v, _d.copy(s.n).multiplyScalar(0.4), g ? 0.2 : 1.6, g ? 1.4 : 0.6, g ? 0.8 : 0.2, 0.28, 0.4, 0, 0, -0.6);
       }
@@ -231,7 +230,7 @@ export class Projectiles {
     for (let i = 0; i < count; i++) {
       const a = (arc * i) / count;
       _n.copy(s.n).multiplyScalar(Math.cos(a)).addScaledVector(s.d, Math.sin(a));
-      _v.copy(_n).multiplyScalar(R + s.h + (Math.random() - 0.5) * 0.15);
+      _v.copy(_n).multiplyScalar(surfaceRadius(_n) + s.h + (Math.random() - 0.5) * 0.15);
       _d.copy(_n).multiplyScalar(Math.random() * 0.8);
       this.game.stage.particles.spawn(_v, _d, 1.5, 0.35, 1.9, 0.34, 0.55, 0, 0, -0.7);
     }
@@ -246,11 +245,19 @@ export class Projectiles {
         // The box trails behind the point, never reaching back past the muzzle.
         const len = Math.min(s.length, s.travel - 0.6);
         surfaceMatrix(_m, s.n, s.d, s.h);
+        // Stretch the box from tail to head, both at flying height, so it pitches with the terrain.
+        _n.copy(s.n).addScaledVector(s.d, -len / R).normalize();
+        _n.multiplyScalar(surfaceRadius(_n) + s.h);
         const e = _m.elements;
         const off = -s.offset * Math.max(0, 1 - s.travel / 9);
-        for (let k = 0; k < 3; k++) e[12 + k] += e[k] * off - e[8 + k] * len * 0.5;
         const thick = s.kind === 'lance' ? 1.9 : 1;
-        _m.multiply(_scale.makeScale(thick, thick, len));
+        for (let k = 0; k < 3; k++) {
+          const tail = k === 0 ? _n.x : k === 1 ? _n.y : _n.z;
+          e[8 + k] = e[12 + k] - tail;
+          e[12 + k] = (e[12 + k] + tail) * 0.5 + e[k] * off;
+          e[k] *= thick;
+          e[4 + k] *= thick;
+        }
         this.bolts.setMatrixAt(b, _m);
         this.bolts.setColorAt(b++, s.color);
       } else if (g < MAX_BLOBS) {

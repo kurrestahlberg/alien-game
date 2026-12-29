@@ -1,6 +1,6 @@
-# Last Rock
+# Phobos
 
-A dark 3D third-person shooter for the browser. One space ranger stands on a rock 13 m in radius and fights endless waves of aliens; as you run, the whole world turns under your feet.
+A dark 3D third-person shooter for the browser. One space ranger stands on a small, cratered rock about 33 m across and fights endless waves of aliens; as you run, the whole world turns under your feet.
 
 ## Inspiration
 

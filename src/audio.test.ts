@@ -116,10 +116,10 @@ describe('Sfx without audio', () => {
   it('toggleMute() flips and persists', () => {
     const s = new Sfx();
     expect(s.toggleMute()).toBe(true);
-    expect(localStorage.getItem('lastrock.muted')).toBe('1');
+    expect(localStorage.getItem('phobos.muted')).toBe('1');
     expect(new Sfx().muted).toBe(true);
     expect(s.toggleMute()).toBe(false);
-    expect(localStorage.getItem('lastrock.muted')).toBe('0');
+    expect(localStorage.getItem('phobos.muted')).toBe('0');
     expect(new Sfx().muted).toBe(false);
   });
 });
@@ -163,7 +163,7 @@ describe('Sfx with a fake AudioContext', () => {
   });
 
   it('mute drives the master gain, including a mute saved earlier', () => {
-    localStorage.setItem('lastrock.muted', '1');
+    localStorage.setItem('phobos.muted', '1');
     const { s, ctx } = unlocked();
     const master = ctx.nodes[0];
     expect(master.gain.value).toBe(0);

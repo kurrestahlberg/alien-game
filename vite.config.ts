@@ -10,8 +10,8 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg', 'icon-192.png', 'icon-512.png'],
       manifest: {
-        name: 'Last Rock',
-        short_name: 'Last Rock',
+        name: 'Phobos',
+        short_name: 'Phobos',
         description: 'A lone space ranger, a tiny rock, and an endless alien swarm.',
         theme_color: '#05060a',
         background_color: '#05060a',
