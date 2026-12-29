@@ -1,13 +1,12 @@
 import * as THREE from 'three';
 import { DURATION, POWERUPS, R, WEAPONS, WEAPON_ORDER, type PickupKind, type PowerId, type WeaponId } from './config';
 import type { Game } from './game';
-import { labelSprite } from './models';
+import { beaconGeometry, beaconMaterial, nameplate, pickupGeometry, propMaterial } from './fx-props';
 import { advance, anyTangent, chordDist, rotateTangent, surfaceRadius } from './sphere';
 import { pushOut } from './world';
 
 const MAX_LIVE = 8;
 const REACH = 1.3;
-const BEAM = 15;
 const POWER_IDS = Object.keys(POWERUPS) as PowerId[];
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -24,37 +23,16 @@ export interface Pickup {
 /** Shared geometry and materials for one kind; each pickup only creates cheap Object3Ds. */
 interface Look {
   geo: THREE.BufferGeometry;
-  mat: THREE.Material;
   beamMat: THREE.Material;
   label: THREE.Sprite;
-}
-
-function shapeFor(kind: PickupKind): THREE.BufferGeometry {
-  switch (kind) {
-    case 'medkit': return new THREE.BoxGeometry(0.55, 0.4, 0.55);
-    case 'shield': return new THREE.IcosahedronGeometry(0.38, 1);
-    case 'turret': return new THREE.CylinderGeometry(0.12, 0.38, 0.6, 5);
-    case 'explosive': return new THREE.CylinderGeometry(0.2, 0.2, 0.65, 8);
-    case 'overdrive': return new THREE.OctahedronGeometry(0.42);
-    case 'speed': return new THREE.ConeGeometry(0.3, 0.7, 4);
-    case 'nuke': return new THREE.TorusGeometry(0.36, 0.12, 8, 20);
-    default: return new THREE.BoxGeometry(0.9, 0.36, 0.42);
-  }
-}
-
-function buildBeam(): THREE.BufferGeometry {
-  const g = new THREE.CylinderGeometry(0.03, 0.08, BEAM, 8, 6, true).translate(0, BEAM / 2, 0);
-  const pos = g.getAttribute('position');
-  const col = new Float32Array(pos.count * 3);
-  for (let i = 0; i < pos.count; i++) col.fill(Math.max(0, 1 - pos.getY(i) / BEAM) ** 1.5, i * 3, i * 3 + 3);
-  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  return g;
 }
 
 export class Pickups {
   readonly list: Pickup[] = [];
   private looks = new Map<PickupKind, Look>();
-  private beam = buildBeam();
+  private mat = propMaterial();
+  private beam = beaconGeometry();
+  private clock: THREE.IUniform<number> = { value: 0 };
   private supply = 0;
   private suppliesSent = 0;
   private time = 0;
@@ -74,10 +52,9 @@ export class Pickups {
       const color = Pickups.color(kind);
       const label = isWeapon(kind) ? kind.toUpperCase() : POWERUPS[kind].label;
       l = {
-        geo: shapeFor(kind),
-        mat: new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.45, flatShading: true, roughness: 0.4 }),
-        beamMat: new THREE.MeshBasicMaterial({ color, vertexColors: true, transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
-        label: labelSprite(label, color.getHex()),
+        geo: pickupGeometry(kind, color),
+        beamMat: beaconMaterial(color, this.clock),
+        label: nameplate(label, color.getHex()),
       };
       this.looks.set(kind, l);
     }
@@ -98,8 +75,11 @@ export class Pickups {
     const root = new THREE.Group();
     root.position.copy(n).multiplyScalar(surfaceRadius(n));
     root.quaternion.setFromUnitVectors(UP, n);
-    const item = new THREE.Mesh(look.geo, look.mat);
+    const item = new THREE.Mesh(look.geo, this.mat);
+    item.castShadow = item.receiveShadow = true;
     const beam = new THREE.Mesh(this.beam, look.beamMat);
+    beam.frustumCulled = false;
+    beam.renderOrder = 1;
     const label = look.label.clone();
     label.position.y = 2;
     root.add(item, beam, label);
@@ -147,6 +127,7 @@ export class Pickups {
   update(dt: number): void {
     const g = this.game;
     this.time += dt;
+    this.clock.value = this.time;
     if (!g.dead && g.state === 'playing') {
       this.supply -= dt;
       if (this.supply <= 0) {
@@ -157,9 +138,9 @@ export class Pickups {
     for (let i = this.list.length - 1; i >= 0; i--) {
       const k = this.list[i];
       k.life -= dt;
-      k.item.rotation.y = this.time * 2;
-      if (k.kind === 'nuke') k.item.rotation.x = this.time * 1.3;
-      k.item.position.y = 0.85 + 0.15 * Math.sin(this.time * 3 + k.n.x * 9);
+      const phase = this.time + k.n.x * 9;
+      k.item.rotation.set(0.1 * Math.sin(phase * 1.3), phase * 0.9, 0.1 * Math.cos(phase * 1.1));
+      k.item.position.y = 0.88 + 0.08 * Math.sin(phase * 1.9);
       k.root.visible = k.life > 4 || Math.floor(k.life * 7) % 2 === 0;
       if (k.life <= 0) this.remove(i);
       else if (!g.dead && chordDist(k.n, g.p) < REACH) {

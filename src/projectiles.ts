@@ -1,7 +1,11 @@
 import * as THREE from 'three';
 import { R, WEAPONS, type WeaponId } from './config';
+import { P } from './fx';
+import { Streaks, Trails, type Trail } from './fx-beams';
+import { grenadeGeometry, propMaterial } from './fx-props';
 import type { Game } from './game';
 import { advance, chordDist, rotateTangent, surfaceMatrix, surfaceRadius } from './sphere';
+import type { Quality } from './stage';
 import type { Alien } from './swarm';
 
 type ShotKind = 'bolt' | 'grenade' | 'lance' | 'acid';
@@ -22,44 +26,92 @@ interface Shot {
   explosive: boolean;
   knock: number;
   length: number;
+  /** radius of the glow, metres */
+  width: number;
+  /** ribbon left behind by the lance */
+  trail: Trail | null;
   color: THREE.Color;
   hit: Set<Alien>;
 }
 
 const MAX = 320;
 const MAX_BLOBS = 80;
+const MAX_GRENADES = 24;
 const ACID_SPEED = 8;
 const _m = new THREE.Matrix4();
 const _s = new THREE.Vector3();
 const _n = new THREE.Vector3();
 const _d = new THREE.Vector3();
 const _v = new THREE.Vector3();
+const _w = new THREE.Vector3();
+const _z = new THREE.Vector3(0, 0, 1);
+const _q = new THREE.Quaternion();
+const _rot = new THREE.Matrix4();
+const _c = new THREE.Color();
+
+/** Translucent slime that wobbles as it flies: dark and saturated in the middle, bright at the rim. */
+function acidMaterial(time: THREE.IUniform<number>): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({ color: 0x0c6b4c, roughness: 0.12, metalness: 0, transparent: true, opacity: 0.8 });
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uTime = time;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uTime;')
+      .replace(
+        '#include <beginnormal_vertex>',
+        `float id = instanceMatrix[3].x * 0.7 + instanceMatrix[3].z * 0.9;
+        vec3 wave = sin(position.zxy * 17.0 + uTime * vec3(13.0, 11.0, 15.0) + id);
+        vec3 objectNormal = normalize(normal - 0.45 * wave * cos(position.zxy * 9.0));`,
+      )
+      // Stretched along the flight (+Z), with a drip of a tail.
+      .replace('#include <begin_vertex>', 'vec3 transformed = position * (1.0 + 0.13 * wave) + vec3(0.0, 0.0, -0.9 * max(0.0, -position.z) * (1.0 - 3.5 * length(position.xy)));');
+    sh.fragmentShader = sh.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      `float rim = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 1.6);
+      totalEmissiveRadiance += vec3(0.02, 0.42, 0.22) * (0.35 + 1.5 * rim);
+      diffuseColor.a = mix(0.72, 1.0, rim);`,
+    );
+  };
+  return mat;
+}
 
 /** Bolts, grenades, lances and acid, all flying along great circles. */
 export class Projectiles {
   readonly list: Shot[] = [];
   private pool: Shot[] = [];
-  private bolts: THREE.InstancedMesh;
+  private streaks = new Streaks(MAX + MAX_BLOBS * 2);
+  private trails = new Trails();
   private blobs: THREE.InstancedMesh;
+  private grenades: THREE.InstancedMesh;
+  private time: THREE.IUniform<number> = { value: 0 };
+  private quality: Quality | null = null;
 
   constructor(private game: Game, parent: THREE.Object3D) {
-    const make = (g: THREE.BufferGeometry, max: number) => {
-      const m = new THREE.InstancedMesh(g, new THREE.MeshBasicMaterial(), max);
-      m.frustumCulled = false;
-      m.count = 0;
-      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3).setUsage(THREE.DynamicDrawUsage);
-      parent.add(m);
-      return m;
+    const make = (g: THREE.BufferGeometry, m: THREE.Material, max: number) => {
+      const im = new THREE.InstancedMesh(g, m, max);
+      im.frustumCulled = false;
+      im.count = 0;
+      im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      parent.add(im);
+      return im;
     };
-    this.bolts = make(new THREE.BoxGeometry(0.09, 0.09, 1), MAX);
-    this.blobs = make(new THREE.IcosahedronGeometry(0.2, 1), MAX_BLOBS);
+    this.blobs = make(new THREE.IcosahedronGeometry(0.2, 5), acidMaterial(this.time), MAX_BLOBS);
+    this.grenades = make(grenadeGeometry(), propMaterial(), MAX_GRENADES);
+    this.grenades.castShadow = true;
+    parent.add(this.streaks.mesh, this.trails.mesh);
+    // The great shockwave throws its dust with the common particles.
+    game.stage.rings.dust = game.stage.particles;
+  }
+
+  private recycle(): Shot | undefined {
+    const s = this.list.shift();
+    if (s?.trail) s.trail.flying = false;
+    return s;
   }
 
   private add(kind: ShotKind, n: THREE.Vector3, d: THREE.Vector3, speed: number, life: number, damage: number): Shot {
     // When full, the oldest shot gives up its slot.
-    const s = (this.list.length >= MAX ? this.list.shift() : this.pool.pop()) ?? {
-      kind, n: new THREE.Vector3(), d: new THREE.Vector3(), speed, life, damage, h: 1, vh: 0, travel: 0, offset: 0, explosive: false, knock: 0, length: 1, color: new THREE.Color(), hit: new Set<Alien>(),
+    const s = (this.list.length >= MAX ? this.recycle() : this.pool.pop()) ?? {
+      kind, n: new THREE.Vector3(), d: new THREE.Vector3(), speed, life, damage, h: 1, vh: 0, travel: 0, offset: 0, explosive: false, knock: 0, length: 1, width: 0.2, trail: null, color: new THREE.Color(), hit: new Set<Alien>(),
     };
     s.kind = kind;
     s.n.copy(n);
@@ -71,6 +123,8 @@ export class Projectiles {
     s.vh = s.travel = s.offset = s.knock = 0;
     s.explosive = false;
     s.length = 1;
+    s.width = 0.2;
+    s.trail = null;
     s.hit.clear();
     this.list.push(s);
     return s;
@@ -89,8 +143,27 @@ export class Projectiles {
       s.offset = 0.32;
       s.explosive = explosive && kind === 'bolt';
       s.knock = id === 'scatter' ? 2.2 : 1.4;
-      s.length = id === 'lance' ? 3.2 : id === 'scatter' ? 0.6 : 1.1;
+      s.length = id === 'lance' ? 3.2 : id === 'scatter' ? 1.7 : id === 'minigun' ? 2.2 : 1.5;
+      s.width = id === 'lance' ? 0.55 : id === 'scatter' ? 0.09 : id === 'minigun' ? 0.12 : 0.24;
       if (kind === 'grenade') s.vh = 6;
+      if (kind === 'lance') s.trail = this.trails.start(s.n, s.d, s.h, s.speed, s.offset);
+    }
+    this.muzzle(id);
+  }
+
+  /** Flash and smoke at the end of the barrel. */
+  private muzzle(id: WeaponId): void {
+    const { p, f, stage } = this.game;
+    _w.crossVectors(f, p);
+    _v.copy(p).multiplyScalar(surfaceRadius(p) + 1.1).addScaledVector(f, 1.35).addScaledVector(_w, 0.32);
+    _d.copy(f).multiplyScalar(2.4).addScaledVector(p, 0.5);
+    const [r, g, b] = WEAPONS[id].color;
+    const heavy = id === 'scatter' || id === 'launcher';
+    stage.particles.muzzle(_v, _d, r, g, b, heavy ? 1.5 : id === 'lance' ? 1.9 : 0.85, heavy ? 1 : id === 'minigun' ? 0.3 : 0.12);
+    if (id !== 'scatter') return;
+    for (let i = Math.ceil(7 * stage.fx); i > 0; i--) {
+      _d.copy(f).multiplyScalar(6 + Math.random() * 9).addScaledVector(_w, (Math.random() - 0.5) * 5).addScaledVector(p, Math.random() * 3 - 0.5);
+      stage.particles.spawn(_v, _d, 5, 2.4, 0.5, 0.05, 0.15 + Math.random() * 0.2, 10, 1.5, 0, P.Spark);
     }
   }
 
@@ -98,7 +171,8 @@ export class Projectiles {
     const s = this.add('bolt', n, d, 40, 0.4, 10);
     s.color.setRGB(2.4, 1.0, 0.5);
     s.h = 0.9;
-    s.length = 0.7;
+    s.length = 1.4;
+    s.width = 0.12;
     s.knock = 0.8;
   }
 
@@ -111,16 +185,24 @@ export class Projectiles {
   clear(): void {
     this.pool.push(...this.list);
     this.list.length = 0;
+    this.trails.clear();
     this.render();
   }
 
   update(dt: number): void {
+    this.time.value += dt;
+    this.game.stage.decals.tick(dt);
+    this.trails.update(dt);
     const l = this.list;
     let w = 0;
     for (let i = 0; i < l.length; i++) {
       const s = l[i];
       if (this.step(s, dt)) l[w++] = s;
-      else this.pool.push(s);
+      else {
+        if (s.trail) s.trail.flying = false;
+        s.trail = null;
+        this.pool.push(s);
+      }
     }
     l.length = w;
   }
@@ -168,7 +250,7 @@ export class Projectiles {
     if (s.kind === 'acid') {
       if (!game.dead && chordDist(s.n, game.p) < 0.75) {
         game.hurtPlayer(s.damage);
-        fx.particles.burst(s.n, 1, Math.ceil(12 * fx.fx), 0x30ffb0, 4, 0.3, 0.4);
+        this.splash(s.n, 1, 14);
         return false;
       }
     } else {
@@ -181,7 +263,7 @@ export class Projectiles {
           if (s.hit.has(a)) continue;
           s.hit.add(a);
           game.swarm.damage(a, s.damage);
-          fx.particles.burst(a.n, 0.8, Math.ceil(8 * fx.fx), a.def.blood, 5, 0.35, 0.4);
+          fx.particles.blood(a.n, 0.8, Math.ceil(12 * fx.fx), a.def.blood, 6, 0.3, s.d);
           game.sfx.hit();
         } else if (s.kind === 'grenade' && s.h > game.swarm.height(a) + 0.3) continue;
         else if (t < stop) {
@@ -199,81 +281,113 @@ export class Projectiles {
       }
       if (victim) {
         game.swarm.damage(victim, s.damage, s.d, s.knock);
-        fx.particles.burst(s.n, s.h, Math.ceil(3 * fx.fx), victim.def.blood, 4, 0.22, 0.35);
+        fx.particles.blood(s.n, s.h, Math.ceil(5 * fx.fx), victim.def.blood, 5, 0.24, s.d);
         game.sfx.hit();
-      } else {
-        fx.particles.burst(s.n, s.h, Math.ceil(5 * fx.fx), s.kind === 'acid' ? 0x30ffb0 : 0xffc070, 5, 0.14, 0.3);
+      } else if (s.kind === 'acid') this.splash(s.n, s.h, 9);
+      else {
+        // Bolt on stone: sparks and a puff of rock dust.
+        fx.particles.burst(s.n, s.h, Math.ceil(6 * fx.fx), 0xffc070, 6, 0.14, 0.35);
+        fx.particles.burst(s.n, s.h, Math.ceil(2 * fx.fx), 0x5a5048, 1.5, 0.25, 0.4);
       }
       if (s.explosive) game.explode(s.n, 1.8, 14, 0, 0xff8822, true);
       return false;
     }
 
-    if (s.kind === 'lance') this.trail(s, arc);
     advance(s.n, s.d, s.speed * dt);
     s.travel += s.speed * dt;
-    if (s.kind === 'grenade' || s.kind === 'acid') {
-      if (Math.random() < dt * 45 * fx.fx) {
+    if (s.trail) {
+      s.trail.angle += arc;
+      if (Math.random() < dt * 30 * fx.fx) {
+        // Sparks shaken off the beam head.
         _v.copy(s.n).multiplyScalar(surfaceRadius(s.n) + s.h);
-        const g = s.kind === 'acid';
-        fx.particles.spawn(_v, _d.copy(s.n).multiplyScalar(0.4), g ? 0.2 : 1.6, g ? 1.4 : 0.6, g ? 0.8 : 0.2, 0.28, 0.4, 0, 0, -0.6);
+        _d.copy(s.d).multiplyScalar(9).addScaledVector(s.n, 2 + Math.random() * 3).addScaledVector(_s, (Math.random() - 0.5) * 9);
+        fx.particles.spawn(_v, _d, 3.4, 1.1, 4.4, 0.06, 0.5, 9, 1.5, 0, P.Spark);
       }
     }
+    if (s.kind === 'grenade' || s.kind === 'acid') this.shed(s, dt);
     return true;
+  }
+
+  /** What grenades and acid leave in the air: a line of smoke, or drips. */
+  private shed(s: Shot, dt: number): void {
+    const fx = this.game.stage;
+    if (Math.random() >= dt * 45 * fx.fx) return;
+    _v.copy(s.n).multiplyScalar(surfaceRadius(s.n) + s.h);
+    if (s.kind === 'acid') {
+      _d.copy(s.d).multiplyScalar(ACID_SPEED * 0.5).addScaledVector(s.n, Math.random() * 1.5);
+      fx.particles.spawn(_v, _d, 0.03, 0.4, 0.25, 0.1 + Math.random() * 0.14, 0.7, 13, 0.5, 0, P.Blood);
+      return;
+    }
+    _d.copy(s.n).multiplyScalar(0.3 + Math.random() * 0.4);
+    fx.particles.spawn(_v, _d, 0.4, 0.39, 0.38, 0.16, 0.7 + Math.random() * 0.4, -0.4, 0.5, 3.2, P.Smoke, 0.45);
+  }
+
+  /** Acid bursting on something. */
+  private splash(n: THREE.Vector3, h: number, count: number): void {
+    const fx = this.game.stage;
+    fx.particles.blood(n, h, Math.ceil(count * fx.fx), 0x14b07c, 4.5, 0.3);
+    fx.decals.add(n, 0.45 + Math.random() * 0.25, 0x14b07c, 0.4, 'drops');
   }
 
   private detonate(s: Shot): void {
     this.game.explode(s.n, 4, s.damage, 0, 0xff7020);
   }
 
-  private trail(s: Shot, arc: number): void {
-    const count = Math.ceil(5 * this.game.stage.fx);
-    for (let i = 0; i < count; i++) {
-      const a = (arc * i) / count;
-      _n.copy(s.n).multiplyScalar(Math.cos(a)).addScaledVector(s.d, Math.sin(a));
-      _v.copy(_n).multiplyScalar(surfaceRadius(_n) + s.h + (Math.random() - 0.5) * 0.15);
-      _d.copy(_n).multiplyScalar(Math.random() * 0.8);
-      this.game.stage.particles.spawn(_v, _d, 1.5, 0.35, 1.9, 0.34, 0.55, 0, 0, -0.7);
-    }
+  /** Effects follow the stage's quality; checked here because this runs before every draw. */
+  private syncQuality(): void {
+    const { stage } = this.game;
+    if (stage.quality === this.quality) return;
+    this.quality = stage.quality;
+    const low = stage.quality === 'low';
+    stage.particles.setQuality(low);
+    stage.decals.setQuality(low);
+    stage.gibs.setQuality(low);
   }
 
   render(): void {
-    let b = 0;
-    let g = 0;
+    this.syncQuality();
+    const { streaks } = this;
+    let blobs = 0;
+    let grenades = 0;
+    streaks.begin();
     for (const s of this.list) {
       if (s.kind === 'bolt' || s.kind === 'lance') {
         if (s.travel < 1.2) continue;
-        // The box trails behind the point, never reaching back past the muzzle.
+        // The glow trails behind the point, never reaching back past the muzzle.
         const len = Math.min(s.length, s.travel - 0.6);
-        surfaceMatrix(_m, s.n, s.d, s.h);
-        // Stretch the box from tail to head, both at flying height, so it pitches with the terrain.
+        _w.crossVectors(s.d, s.n).multiplyScalar(s.offset * Math.max(0, 1 - s.travel / 9));
+        _v.copy(s.n).multiplyScalar(surfaceRadius(s.n) + s.h).add(_w);
+        // Head and tail are both at flying height, so the streak pitches with the terrain.
         _n.copy(s.n).addScaledVector(s.d, -len / R).normalize();
-        _n.multiplyScalar(surfaceRadius(_n) + s.h);
-        const e = _m.elements;
-        const off = -s.offset * Math.max(0, 1 - s.travel / 9);
-        const thick = s.kind === 'lance' ? 1.9 : 1;
-        for (let k = 0; k < 3; k++) {
-          const tail = k === 0 ? _n.x : k === 1 ? _n.y : _n.z;
-          e[8 + k] = e[12 + k] - tail;
-          e[12 + k] = (e[12 + k] + tail) * 0.5 + e[k] * off;
-          e[k] *= thick;
-          e[4 + k] *= thick;
-        }
-        this.bolts.setMatrixAt(b, _m);
-        this.bolts.setColorAt(b++, s.color);
-      } else if (g < MAX_BLOBS) {
-        surfaceMatrix(_m, s.n, s.d, s.h, s.kind === 'acid' ? 1.15 + 0.2 * Math.sin(s.life * 20) : 0.8);
-        this.blobs.setMatrixAt(g, _m);
-        this.blobs.setColorAt(g++, s.color);
+        _n.multiplyScalar(surfaceRadius(_n) + s.h).add(_w);
+        streaks.add(_v, _n, s.width, 0.34, s.color, s.kind === 'lance' ? 1.6 : 1.25);
+        if (s.kind === 'lance') streaks.add(_v, _v, 1.3, 0.12, s.color, 0.7);
+      } else if (s.kind === 'acid') {
+        if (blobs >= MAX_BLOBS) continue;
+        surfaceMatrix(_m, s.n, s.d, s.h, 1.1);
+        this.blobs.setMatrixAt(blobs++, _m);
+        _v.setFromMatrixPosition(_m);
+        streaks.add(_v, _v, 0.62, 0, s.color, 0.32);
+      } else if (grenades < MAX_GRENADES) {
+        surfaceMatrix(_m, s.n, s.d, s.h, 1.25);
+        // Tumbling end over end.
+        _rot.makeRotationFromQuaternion(_q.setFromAxisAngle(_w.set(1, 0.25, 0).normalize(), s.travel * 1.1));
+        _m.multiply(_rot);
+        this.grenades.setMatrixAt(grenades++, _m);
+        // The fuse light sits on the tail and blinks.
+        _v.setFromMatrixPosition(_m).addScaledVector(_w.copy(_z).transformDirection(_m), -0.27);
+        if (Math.sin(s.travel * 4) > -0.2) streaks.add(_v, _v, 0.34, 0.2, _c.setRGB(3, 0.45, 0.1), 1);
       }
     }
-    this.commit(this.bolts, b);
-    this.commit(this.blobs, g);
+    streaks.end();
+    this.trails.render();
+    this.commit(this.blobs, blobs);
+    this.commit(this.grenades, grenades);
   }
 
   private commit(m: THREE.InstancedMesh, count: number): void {
     m.count = count;
     m.visible = count > 0;
     m.instanceMatrix.needsUpdate = true;
-    m.instanceColor!.needsUpdate = true;
   }
 }
