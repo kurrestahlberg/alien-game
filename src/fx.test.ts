@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import { R } from './config';
-import { surfaceRadius } from './sphere';
-import { FlashLights, Gibs, Particles, Rings } from './fx';
+import { POWERUPS, R, WEAPON_ORDER, type PickupKind } from './config';
+import { surfaceNormal, surfaceRadius } from './sphere';
+import { FlashLights, Gibs, P, Particles, Rings } from './fx';
+import { Streaks, TRAIL_LIFE, Trails, trailAge, trailSpan } from './fx-beams';
+import { heatAt, inferKind } from './fx-particles';
+import { crestSize } from './fx-rings';
+import { DECAL_GRID, PARTICLE_GRID, SPLAT, SPRITE, bloodTone, cellUv, decalAtlas, grainTexture, noise2, particleAtlas } from './fx-textures';
+import { grenadeGeometry, pickupGeometry } from './fx-props';
 
 function mulberry32(seed: number) {
   return () => {
@@ -23,13 +28,8 @@ afterEach(() => {
 const up = new THREE.Vector3(0, 1, 0);
 /** Ground level at the pole, where most of these tests take place. */
 const G = surfaceRadius(up);
-const attr = (p: Particles, name: string) => p.points.geometry.getAttribute(name) as THREE.BufferAttribute;
-const posOf = (p: Particles, i: number) => new THREE.Vector3().fromBufferAttribute(attr(p, 'position'), i);
-const alive = (p: Particles) => {
-  let n = 0;
-  for (let i = 0; i < p.max; i++) if (attr(p, 'aAlpha').getX(i) > 0) n++;
-  return n;
-};
+const posOf = (p: Particles, i: number) => new THREE.Vector3().fromArray(p.pos, i * 3);
+const alive = (p: Particles) => p.alpha.filter((a) => a > 0).length;
 
 describe('Particles', () => {
   const at = new THREE.Vector3(0, R + 1, 0);
@@ -39,19 +39,19 @@ describe('Particles', () => {
     p.spawn(at, new THREE.Vector3(1, 2, -3), 1, 1, 1, 0.5, 10);
     p.update(0.1);
     expect(posOf(p, 0).distanceTo(new THREE.Vector3(0.1, R + 1.2, -0.3))).toBeLessThan(1e-4);
-    expect(attr(p, 'aSize').getX(0)).toBeCloseTo(0.5, 5);
-    expect(attr(p, 'aAlpha').getX(0)).toBe(1);
+    expect(p.size[0]).toBeCloseTo(0.5, 5);
+    expect(p.alpha[0]).toBe(1);
   });
 
   it('fades and grows over its life, then zeroes alpha and size', () => {
     const p = new Particles(4);
     p.spawn(at, new THREE.Vector3(), 1, 1, 1, 1, 1, 0, 0, 2);
     p.update(0.75);
-    expect(attr(p, 'aAlpha').getX(0)).toBeCloseTo(0.5, 5);
-    expect(attr(p, 'aSize').getX(0)).toBeCloseTo(2.5, 5);
+    expect(p.alpha[0]).toBeCloseTo(0.5, 5);
+    expect(p.size[0]).toBeCloseTo(2.5, 5);
     p.update(0.3);
-    expect(attr(p, 'aAlpha').getX(0)).toBe(0);
-    expect(attr(p, 'aSize').getX(0)).toBe(0);
+    expect(p.alpha[0]).toBe(0);
+    expect(p.size[0]).toBe(0);
   });
 
   it('gravity pulls toward the centre of the rock', () => {
@@ -69,9 +69,9 @@ describe('Particles', () => {
     p.spawn(new THREE.Vector3(0, G + 0.2, 0), new THREE.Vector3(), 1, 1, 1, 1, 100, 20);
     let steps = 0;
     do p.update(1 / 60);
-    while (attr(p, 'aAlpha').getX(0) > 0 && ++steps < 120);
+    while (p.alpha[0] > 0 && ++steps < 120);
     expect(steps).toBeLessThan(120);
-    expect(attr(p, 'aSize').getX(0)).toBe(0);
+    expect(p.size[0]).toBe(0);
     const rest = posOf(p, 0);
     expect(rest.length()).toBeLessThan(surfaceRadius(rest));
     p.update(1 / 60);
@@ -83,7 +83,7 @@ describe('Particles', () => {
     p.spawn(new THREE.Vector3(0, R - 1, 0), new THREE.Vector3(), 1, 1, 1, 1, 10);
     p.update(0.1);
     p.update(0.1);
-    expect(attr(p, 'aAlpha').getX(0)).toBe(1);
+    expect(p.alpha[0]).toBe(1);
   });
 
   it('drag slows the particle', () => {
@@ -112,7 +112,7 @@ describe('Particles', () => {
     expect(alive(p)).toBe(0);
     p.update(0.01);
     expect(alive(p)).toBe(0);
-    expect(attr(p, 'aSize').getX(0)).toBe(0);
+    expect(p.size[0]).toBe(0);
   });
 
   it('burst() spawns the requested count at the given height', () => {
@@ -123,27 +123,82 @@ describe('Particles', () => {
     expect(alive(p)).toBe(20);
   });
 
-  it('setScale() sets the point-size uniform from viewport and fov', () => {
-    const p = new Particles(1);
-    p.setScale(800, 90);
-    const mat = p.points.material as THREE.ShaderMaterial;
-    expect(mat.uniforms.uScale.value).toBeCloseTo(400, 8);
+  it('packs only the living into the instance buffer', () => {
+    const p = new Particles(8);
+    const geo = p.points.geometry as THREE.InstancedBufferGeometry;
+    for (let i = 0; i < 4; i++) p.spawn(new THREE.Vector3(i, R + 1, 0), new THREE.Vector3(), 1, 1, 1, 1, i % 2 ? 10 : 0.05);
+    p.update(0.1);
+    expect(p.live).toBe(2);
+    expect(geo.instanceCount).toBe(2);
+    const a = geo.getAttribute('iPos');
+    expect([a.getX(0), a.getX(1)]).toEqual([1, 3]);
+    p.clear();
+    expect(geo.instanceCount).toBe(0);
+  });
+
+  it('sparks bounce off the ground, blood does not', () => {
+    const p = new Particles(2);
+    const start = new THREE.Vector3(0, G + 0.3, 0);
+    p.spawn(start, new THREE.Vector3(0, -6, 0), 1, 1, 1, 0.1, 5, 12, 0, 0, P.Spark);
+    p.spawn(start, new THREE.Vector3(0, -6, 0), 1, 1, 1, 0.1, 5, 12, 0, 0, P.Blood);
+    let rose = false;
+    let last = Infinity;
+    for (let i = 0; i < 20; i++) {
+      p.update(1 / 60);
+      if (p.alpha[0] > 0 && posOf(p, 0).length() > last) rose = true;
+      last = posOf(p, 0).length();
+    }
+    expect(rose).toBe(true);
+    expect(p.alpha[1]).toBe(0);
+  });
+
+  it('guesses a kind for callers that only give colour and gravity', () => {
+    expect(inferKind(0.1, 0.07, 0.04, 9)).toBe(P.Dust);
+    expect(inferKind(1.8, 0.8, 0.1, -3)).toBe(P.Flame);
+    expect(inferKind(1, 0.4, 0.1, 14)).toBe(P.Spark);
+    expect(inferKind(0.3, 0.9, 1.5, 0)).toBe(P.Glow);
+  });
+
+  it('fire cools with age and a fireball ends as cold smoke', () => {
+    for (const k of [P.Flame, P.Fireball]) {
+      for (let u = 0; u < 0.95; u += 0.1) expect(heatAt(k, u + 0.05)).toBeLessThanOrEqual(heatAt(k, u));
+      expect(heatAt(k, 0)).toBeGreaterThan(1);
+    }
+    expect(heatAt(P.Fireball, 0.6)).toBe(0);
+    expect(heatAt(P.Smoke, 0)).toBe(0);
+  });
+
+  it('explosions scale with the count multiplier, and small ones stay cheap', () => {
+    const count = (k: number, small: boolean) => {
+      const p = new Particles(400);
+      p.explosion(up, 4, k, small);
+      p.update(0.001);
+      return p.live;
+    };
+    expect(count(0.5, false)).toBeLessThan(count(1, false) * 0.6);
+    expect(count(1, true)).toBeLessThan(15);
+  });
+
+  it('blood flies the way the hit was going', () => {
+    const p = new Particles(200);
+    const dir = new THREE.Vector3(1, 0, 0);
+    p.blood(up, 1, 200, 0xa01818, 6, 0.3, dir);
+    p.update(0.1);
+    let x = 0;
+    for (let i = 0; i < 200; i++) x += p.pos[i * 3];
+    expect(x / 200).toBeGreaterThan(0.05);
   });
 });
 
 describe('Gibs', () => {
-  const matrixOf = (g: Gibs, i: number) => {
-    const m = new THREE.Matrix4();
-    g.mesh.getMatrixAt(i, m);
-    return m;
-  };
+  const matrixOf = (g: Gibs, i: number) => g.matrixAt(i, new THREE.Matrix4());
   const placeOf = (g: Gibs, i: number) => new THREE.Vector3().setFromMatrixPosition(matrixOf(g, i));
   const radiusOf = (g: Gibs, i: number) => placeOf(g, i).length();
 
   it('chunks fly, land on the surface and then stay put', () => {
     const g = new Gibs(16);
     g.spawn(up, 0.5, 8, 0x33aa22, 4);
-    expect(g.mesh.count).toBe(8);
+    expect(g.count).toBe(8);
     const before = matrixOf(g, 0);
     expect(radiusOf(g, 0)).toBeCloseTo(G + 0.5, 4);
     g.update(1 / 60);
@@ -160,12 +215,28 @@ describe('Gibs', () => {
     const g = new Gibs(5);
     g.spawn(up, 0.5, 4, 0xffffff, 3);
     g.spawn(up, 0.5, 4, 0xffffff, 3);
-    expect(g.mesh.count).toBe(5);
+    expect(g.count).toBe(5);
+    expect(g.meshes.reduce((n, m) => n + m.count, 0)).toBe(5);
     g.clear();
-    expect(g.mesh.count).toBe(0);
+    expect(g.count).toBe(0);
+    expect(g.meshes.every((m) => m.count === 0)).toBe(true);
     g.update(1 / 60);
     g.spawn(up, 0.5, 2, 0xffffff, 3);
-    expect(g.mesh.count).toBe(2);
+    expect(g.count).toBe(2);
+  });
+});
+
+describe('Gibs at rest', () => {
+  it('lie with their thin axis along the ground normal', () => {
+    const g = new Gibs(10);
+    g.spawn(up, 0.5, 10, 0xa01818, 6);
+    for (let i = 0; i < 400; i++) g.update(1 / 60);
+    for (let i = 0; i < 10; i++) {
+      const m = g.matrixAt(i, new THREE.Matrix4());
+      const y = new THREE.Vector3().setFromMatrixColumn(m, 1).normalize();
+      const n = surfaceNormal(new THREE.Vector3().setFromMatrixPosition(m).normalize(), new THREE.Vector3());
+      expect(y.dot(n)).toBeGreaterThan(0.999);
+    }
   });
 });
 
@@ -212,12 +283,12 @@ describe('Rings', () => {
     return { rings, meshes: parent.children as THREE.Mesh[] };
   };
   const points = (m: THREE.Mesh) => {
-    const a = m.geometry.getAttribute('position');
+    const a = m.geometry.getAttribute('aPos');
     return Array.from({ length: a.count }, (_, i) => new THREE.Vector3().fromBufferAttribute(a, i));
   };
-  /** Mean angle between the ring and its centre direction. */
+  /** Mean angle between the ring's crest and its centre direction. */
   const spread = (m: THREE.Mesh) => {
-    const ps = points(m);
+    const ps = points(m).filter((_, i) => i % 7 === 4);
     return ps.reduce((s, p) => s + p.angleTo(up), 0) / ps.length;
   };
 
@@ -230,9 +301,9 @@ describe('Rings', () => {
     expect(m.visible).toBe(true);
     rings.update(0.1);
     const early = spread(m);
-    expect(early).toBeCloseTo(0.12, 3);
+    expect(early).toBeCloseTo(0.12, 2);
     rings.update(0.2);
-    expect(spread(m)).toBeCloseTo(0.32, 3);
+    expect(spread(m)).toBeCloseTo(0.32, 2);
     rings.update(0.15); // angle 0.47 < 0.5
     expect(m.visible).toBe(true);
     rings.update(0.05); // angle 0.52
@@ -257,7 +328,7 @@ describe('Rings', () => {
       for (const p of points(meshes[0])) {
         const above = p.length() - surfaceRadius(p);
         expect(above).toBeGreaterThan(0.1);
-        expect(above).toBeLessThan(1.3);
+        expect(above).toBeLessThan(1.5);
       }
     }
   });
@@ -271,5 +342,154 @@ describe('Rings', () => {
     expect(meshes.map((m) => m.visible)).toEqual([false, false]);
     rings.update(0.1);
     expect(meshes.map((m) => m.visible)).toEqual([false, false]);
+  });
+
+  it('the shockwave stands taller than a blast and throws dust along its front', () => {
+    expect(crestSize(1, true)).toBeGreaterThan(crestSize(1, false));
+    const { rings } = make();
+    rings.dust = new Particles(500);
+    rings.spawn(up, 5, 10, 0xffffff);
+    rings.update(0.1);
+    rings.dust.update(0.001);
+    expect(rings.dust.live).toBe(0);
+    rings.clear();
+    rings.spawn(up, Math.PI * R, 30, 0xffffff);
+    for (let i = 0; i < 20; i++) rings.update(1 / 60);
+    rings.dust.update(0.001);
+    expect(rings.dust.live).toBeGreaterThan(10);
+  });
+});
+
+describe('lance trails', () => {
+  it('glow over the last stretch flown, oldest at the back', () => {
+    const t = { angle: 3, rate: 2, spent: 0 };
+    expect(trailSpan(t)[0]).toBeCloseTo(3 - 2 * TRAIL_LIFE, 6);
+    expect(trailSpan(t)[1]).toBe(3);
+    expect(trailAge(t, 3)).toBe(0);
+    expect(trailAge(t, 2)).toBeCloseTo(0.5, 6);
+    // Never reaches back past the muzzle; shrinks once the shot is over.
+    expect(trailSpan({ angle: 0.1, rate: 2, spent: 0 })[0]).toBe(0);
+    const [from, to] = trailSpan({ ...t, spent: TRAIL_LIFE });
+    expect(from).toBe(to);
+  });
+
+  it('follow the terrain and die out after the shot', () => {
+    const trails = new Trails();
+    const t = trails.start(up, new THREE.Vector3(1, 0, 0), 1, 58);
+    t.angle = 0.6;
+    trails.render();
+    expect(trails.mesh.visible).toBe(true);
+    const a = trails.mesh.geometry.getAttribute('aPos');
+    for (let i = 0; i < 194; i++) {
+      const v = new THREE.Vector3().fromBufferAttribute(a, i);
+      expect(v.length() - surfaceRadius(v)).toBeCloseTo(1, 3);
+    }
+    trails.update(5);
+    expect(t.active).toBe(true); // still flying
+    t.flying = false;
+    trails.update(TRAIL_LIFE + 0.01);
+    trails.render();
+    expect(t.active).toBe(false);
+    expect(trails.mesh.visible).toBe(false);
+  });
+
+  it('the longest-spent trail gives way when all are busy', () => {
+    const trails = new Trails();
+    const all = trails.items.map(() => trails.start(up, new THREE.Vector3(1, 0, 0), 1, 58));
+    expect(new Set(all).size).toBe(trails.items.length);
+    all[2].spent = 0.5;
+    expect(trails.start(up, new THREE.Vector3(1, 0, 0), 1, 58)).toBe(all[2]);
+  });
+});
+
+describe('Streaks', () => {
+  it('draws what was added this frame, up to its capacity', () => {
+    const s = new Streaks(2);
+    const c = new THREE.Color(1, 1, 1);
+    s.begin();
+    for (let i = 0; i < 3; i++) s.add(up, up, 0.2, 0.3, c);
+    s.end();
+    expect((s.mesh.geometry as THREE.InstancedBufferGeometry).instanceCount).toBe(2);
+    s.begin();
+    s.end();
+    expect(s.mesh.visible).toBe(false);
+  });
+});
+
+describe('textures', () => {
+  const alphaIn = (t: THREE.DataTexture, grid: number, cell: number) => {
+    const { data, width } = t.image as { data: Uint8Array; width: number };
+    const n = width / grid;
+    const [u, v] = cellUv(cell, grid);
+    let sum = 0, edge = 0;
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n; x++) {
+        const a = data[((v * width + y) * width + u * width + x) * 4 + 3];
+        sum += a;
+        if (x === 0 || y === 0 || x === n - 1 || y === n - 1) edge += a;
+      }
+    }
+    return { mean: sum / (n * n), edge };
+  };
+
+  it('cellUv walks the atlas row by row', () => {
+    expect(cellUv(0, 4)).toEqual([0, 0]);
+    expect(cellUv(3, 4)).toEqual([0.75, 0]);
+    expect(cellUv(5, 4)).toEqual([0.25, 0.25]);
+    expect(cellUv(15, 4)).toEqual([0.75, 0.75]);
+  });
+
+  it('sprites and splats fill their atlases without overlapping', () => {
+    const used = Object.values(SPRITE).flatMap(([a, n]) => Array.from({ length: n }, (_, i) => a + i));
+    expect(used.sort((a, b) => a - b)).toEqual(Array.from({ length: PARTICLE_GRID ** 2 }, (_, i) => i));
+    expect(Object.values(SPLAT).sort((a, b) => a - b)).toEqual([0, 4, 8, 12]);
+  });
+
+  it('every cell has something in it and a clear border', () => {
+    for (const [t, grid] of [[particleAtlas(true), PARTICLE_GRID], [decalAtlas(true), DECAL_GRID]] as const) {
+      for (let i = 0; i < grid * grid; i++) {
+        const { mean, edge } = alphaIn(t, grid, i);
+        expect(mean).toBeGreaterThan(2);
+        expect(edge).toBe(0);
+      }
+    }
+    expect(particleAtlas(true)).toBe(particleAtlas(true));
+  });
+
+  it('noise stays in range and repeats where asked', () => {
+    for (let i = 0; i < 50; i++) {
+      const x = i * 0.37, y = i * 0.73;
+      expect(noise2(x, y, 8)).toBeGreaterThanOrEqual(0);
+      expect(noise2(x, y, 8)).toBeLessThanOrEqual(1);
+      expect(noise2(x + 8, y, 8)).toBeCloseTo(noise2(x, y, 8), 6);
+    }
+    expect(grainTexture().wrapS).toBe(THREE.RepeatWrapping);
+  });
+
+  it('blood keeps the hue of its alien but is darker', () => {
+    const src = new THREE.Color(0x2f9a18);
+    const c = bloodTone(src.clone());
+    expect(c.g).toBeGreaterThan(c.r);
+    expect(c.g).toBeGreaterThan(c.b);
+    expect(c.g).toBeLessThan(src.g);
+  });
+});
+
+describe('props', () => {
+  const kinds = [...Object.keys(POWERUPS), ...WEAPON_ORDER] as PickupKind[];
+  it.each(kinds)('%s is a compact model with colour and finish on every vertex', (kind) => {
+    const g = pickupGeometry(kind, new THREE.Color(0xff8800));
+    const n = g.getAttribute('position').count;
+    expect(n).toBeGreaterThan(500);
+    expect(n).toBeLessThan(40000);
+    expect(g.getAttribute('color').count).toBe(n);
+    expect(g.getAttribute('aFinish').count).toBe(n);
+    expect(g.boundingSphere!.radius).toBeLessThan(0.75);
+  });
+  it('the grenade flies nose first along +Z', () => {
+    const g = grenadeGeometry();
+    g.computeBoundingBox();
+    const s = g.boundingBox!.getSize(new THREE.Vector3());
+    expect(s.z).toBeGreaterThan(s.x * 1.8);
   });
 });
