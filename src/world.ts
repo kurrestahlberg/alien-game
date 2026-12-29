@@ -1,18 +1,21 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { R } from './config';
-import { advance, anyTangent, randomUnit, rotateTangent, surfaceHeight, surfaceMatrix, surfaceNormal, surfaceRadius } from './sphere';
+import { advance, anyTangent, randomUnit, rotateTangent, surfaceMatrix, surfaceNormal, surfaceRadius } from './sphere';
 import { CRATERS, noise, type Crater } from './terrain';
+import { crystalGeometry, dressStone, shadowProxy, spireGeometry, stoneGeometry, terrainGeometry, type GroundPaint } from './world-geometry';
+import { crystalMaterial, rockMaterial } from './world-material';
+import { BAND, GIANT_DIR, SUN_DIR, buildSky, surroundings } from './world-sky';
+import { WorldTextures } from './world-textures';
 
 /** Where a run starts: standing on +Y, facing -Z. */
 export const START_P = new THREE.Vector3(0, 1, 0);
 export const START_F = new THREE.Vector3(0, 0, -1);
 
-/** The two big lights sit on opposite sides, so every part of the rock is lit by one, the other, or their overlap. */
-const SUN_DIR = new THREE.Vector3(-0.55, 0.35, 0.75).normalize();
-const GIANT_DIR = new THREE.Vector3(0.42, -0.02, -1).normalize();
-const SUN_COLOR = 0x9cc4ff;
-const SHINE_COLOR = 0xff6a3a;
+const SUN_COLOR = 0xcfe0ff;
+const SHINE_COLOR = 0xffa680;
+/** Layer of the things that never move; the frozen sun shadows of the low preset are drawn from it alone. */
+const STATIC = 1;
 
 export interface Boulder {
   n: THREE.Vector3;
@@ -22,13 +25,13 @@ export interface Boulder {
   h: number;
 }
 
-interface Cluster {
+export interface Cluster {
   n: THREE.Vector3;
   color: THREE.Color;
 }
 
 /** Small seeded generator, so the rock has the same landmarks every run. */
-function mulberry(seed: number): () => number {
+export function mulberry(seed: number): () => number {
   let a = seed;
   return () => {
     a = (a + 0x6d2b79f5) | 0;
@@ -46,7 +49,7 @@ function seededUnit(rnd: () => number, out: THREE.Vector3): THREE.Vector3 {
 }
 
 const smooth = THREE.MathUtils.smoothstep;
-const FLOOR_GLOW = [new THREE.Color(0x10d8b0), new THREE.Color(0xff2f8a), new THREE.Color(0xffa018)];
+const FLOOR_GLOW = [new THREE.Color(0x18d0b8), new THREE.Color(0xff3a72), new THREE.Color(0xff8a1c)];
 
 /** Pools of light on the ground round the crystals. */
 function groundGlow(n: THREE.Vector3, clusters: Cluster[], out: THREE.Color): void {
@@ -68,258 +71,46 @@ const craterDistance = (n: THREE.Vector3, c: Crater) => (R * Math.acos(Math.min(
 const _c = new THREE.Color();
 const _v = new THREE.Vector3();
 
-const CRACK_GLSL = /* glsl */ `
-uniform float uPulse; varying vec3 vGlow; varying vec3 vCrack; varying vec3 vRock;
-float crackHash(vec3 p) {
-  p = fract(p * 0.3183099 + 0.1);
-  p *= 17.0;
-  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-}
-float crackNoise(vec3 x) {
-  vec3 i = floor(x), f = fract(x);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(
-    mix(mix(crackHash(i), crackHash(i + vec3(1, 0, 0)), f.x), mix(crackHash(i + vec3(0, 1, 0)), crackHash(i + vec3(1, 1, 0)), f.x), f.y),
-    mix(mix(crackHash(i + vec3(0, 0, 1)), crackHash(i + vec3(1, 0, 1)), f.x), mix(crackHash(i + vec3(0, 1, 1)), crackHash(i + vec3(1, 1, 1)), f.x), f.y),
-    f.z);
-}
-`;
 
-function buildRock(clusters: Cluster[], rnd: () => number, pulse: { value: number }): THREE.Mesh {
-  const geo = new THREE.IcosahedronGeometry(R, 42);
-  const pos = geo.getAttribute('position');
-  const v = new THREE.Vector3();
-  const mid = new THREE.Vector3();
-  const nrm = new THREE.Vector3();
-  const colors = new Float32Array(pos.count * 3);
-  const glows = new Float32Array(pos.count * 3);
-  const cracks = new Float32Array(pos.count * 3);
-  const k3 = new THREE.Color();
-  const floor = new THREE.Color(0x4a4858);
-  const grey = new THREE.Color(0x8f8a86);
-  const brown = new THREE.Color(0x7a5a48);
-  const pale = new THREE.Color(0xc2b8a8);
-  const c = new THREE.Color();
-  const g = new THREE.Color();
-  // Colour is chosen per triangle, so facets stay crisp; the geometry is non-indexed.
-  for (let i = 0; i < pos.count; i += 3) {
-    mid.set(0, 0, 0);
-    for (let k = 0; k < 3; k++) mid.add(v.fromBufferAttribute(pos, i + k));
-    mid.normalize();
-    const h = surfaceHeight(mid);
-    const steep = 1 - surfaceNormal(mid, nrm).dot(mid);
-    const patch = noise(mid.x * 4 + 9, mid.y * 4 + 9, mid.z * 4 + 9);
-    const fine = noise(mid.x * 14 + 40, mid.y * 14 + 40, mid.z * 14 + 40);
-    c.copy(grey).lerp(brown, smooth(patch, 0.35, 0.65));
-    c.lerp(floor, smooth(-h, 0.3, 1.6) * 0.8);
-    c.lerp(pale, smooth(h, 0.7, 2.1) * 0.6);
-    // Strata: bands of rock laid bare on the slopes.
-    const band = Math.sin((h + fine * 0.35) * 9);
-    const shade = (0.62 + fine * 0.5 + (rnd() - 0.5) * 0.14) * (1 + band * smooth(steep, 0.02, 0.09) * 0.3);
-    c.multiplyScalar(shade);
-    for (const cr of CRATERS) {
-      const q = craterDistance(mid, cr);
-      if (q < 0.8) c.multiplyScalar(0.55 + 0.25 * q);
-      else if (q < 1.15) c.multiplyScalar(1.3);
-    }
-    groundGlow(mid, clusters, g);
-    for (let k = 0; k < 3; k++) {
-      c.toArray(colors, (i + k) * 3);
-      g.toArray(glows, (i + k) * 3);
-    }
-  }
-  // The facet jitter only ever goes inward: feet, blood and pickups are placed on the smooth terrain above it.
-  for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i).normalize();
-    v.multiplyScalar(surfaceRadius(v) - 0.09 * noise(v.x * 12 + 20, v.y * 12 + 20, v.z * 12 + 20));
-    fissures(_v.copy(v).normalize(), k3);
-    k3.toArray(cracks, i * 3);
-    pos.setXYZ(i, v.x, v.y, v.z);
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geo.setAttribute('aGlow', new THREE.BufferAttribute(glows, 3));
-  geo.setAttribute('aCrack', new THREE.BufferAttribute(cracks, 3));
-  geo.computeVertexNormals();
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.92 });
-  mat.onBeforeCompile = (sh) => {
-    sh.uniforms.uPulse = pulse;
-    sh.vertexShader = `attribute vec3 aGlow; attribute vec3 aCrack; varying vec3 vGlow; varying vec3 vCrack; varying vec3 vRock;\n${sh.vertexShader}`.replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow; vCrack = aCrack; vRock = position;');
-    sh.fragmentShader = `${CRACK_GLSL}${sh.fragmentShader}`.replace(
-      '#include <emissivemap_fragment>',
-      `#include <emissivemap_fragment>
-      totalEmissiveRadiance += vGlow * uPulse;
-      float crackMask = max(vCrack.r, max(vCrack.g, vCrack.b));
-      if (crackMask > 0.01) {
-        vec3 q = vRock * 0.85 + 0.35 * vec3(crackNoise(vRock * 2.1), crackNoise(vRock * 2.1 + 9.0), crackNoise(vRock * 2.1 + 21.0));
-        float d = abs(crackNoise(q) - 0.5);
-        float d2 = abs(crackNoise(q * 2.3 + 40.0) - 0.5);
-        float line = 1.0 - smoothstep(0.012, 0.05, d) + 0.5 * (1.0 - smoothstep(0.01, 0.045, d2));
-        float seep = 0.10 * (1.0 - smoothstep(0.0, 0.3, d));
-        totalEmissiveRadiance += vCrack * (line * 1.15 + seep) * uPulse;
-      }`,
-    );
-  };
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.receiveShadow = true;
-  return mesh;
-}
+const DUST = new THREE.Color(0x8d857b);
+const RUST = new THREE.Color(0x86684f);
+const PALE = new THREE.Color(0xaaa196);
+const FLOOR = new THREE.Color(0x55524f);
+const STONE = new THREE.Color(0x8c837a);
 
-/** Soft coloured clouds along the galactic band, painted once into an equirectangular canvas. */
-function nebulaTexture(band: THREE.Vector3): THREE.Texture {
-  const W = 512, H = 256;
-  const cv = document.createElement('canvas');
-  cv.width = W;
-  cv.height = H;
-  const g = cv.getContext('2d')!;
-  const img = g.createImageData(W, H);
-  const fbm = (x: number, y: number, z: number) => noise(x, y, z) * 0.55 + noise(x * 2.1, y * 2.1, z * 2.1) * 0.28 + noise(x * 4.3, y * 4.3, z * 4.3) * 0.17;
-  for (let j = 0; j < H; j++) {
-    const th = ((j + 0.5) / H) * Math.PI;
-    for (let i = 0; i < W; i++) {
-      const ph = ((i + 0.5) / W) * Math.PI * 2;
-      // Matches the uv layout of SphereGeometry.
-      const x = -Math.cos(ph) * Math.sin(th), y = Math.cos(th), z = Math.sin(ph) * Math.sin(th);
-      const off = Math.abs(x * band.x + y * band.y + z * band.z);
-      const cloud = smooth(fbm(x * 2.2 + 20, y * 2.2 + 20, z * 2.2 + 20), 0.36, 0.74);
-      const dust = smooth(noise(x * 5 + 50, y * 5 + 50, z * 5 + 50), 0.45, 0.8);
-      const hue = smooth(noise(x * 1.4 + 80, y * 1.4 + 80, z * 1.4 + 80), 0.3, 0.7);
-      const glow = cloud * (0.3 + 0.9 * Math.exp(-((off / 0.34) ** 2))) * (1 - dust * 0.55);
-      const o = (j * W + i) * 4;
-      // Teal on one side of the sky, magenta on the other; the noise term hides 8-bit banding.
-      const dither = Math.random() * 2;
-      img.data[o] = 7 + glow * (44 + 80 * hue) + dither;
-      img.data[o + 1] = 9 + glow * (84 - 44 * hue) + dither;
-      img.data[o + 2] = 22 + glow * (112 + 14 * hue) + dither;
-      img.data[o + 3] = 255;
-    }
-  }
-  g.putImageData(img, 0, 0);
-  const tex = new THREE.CanvasTexture(cv);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.generateMipmaps = false;
-  tex.minFilter = THREE.LinearFilter;
-  return tex;
-}
-
-function buildSky(world: THREE.Group, rnd: () => number): void {
-  const v = new THREE.Vector3();
-  const c = new THREE.Color();
-  const band = new THREE.Vector3(0.4, 0.75, 0.5).normalize();
-
-  const nebula = new THREE.Mesh(new THREE.SphereGeometry(450, 48, 24), new THREE.MeshBasicMaterial({ map: nebulaTexture(band), side: THREE.BackSide, depthWrite: false }));
-  // Drawn after the rock and the giant, so that only open sky pays for it.
-  nebula.renderOrder = 1;
-  world.add(nebula);
-
-  const N = 2600;
-  const pos = new Float32Array(N * 3);
-  const col = new Float32Array(N * 3);
-  for (let i = 0; i < N; i++) {
-    seededUnit(rnd, v);
-    // Half the stars are squeezed toward a great circle, giving a faint galactic band.
-    if (i % 2) v.addScaledVector(band, -v.dot(band) * 0.85).normalize();
-    v.multiplyScalar(400).toArray(pos, i * 3);
-    const b = 0.25 + Math.pow(rnd(), 5) * 1.3;
-    c.setHSL(rnd() < 0.5 ? 0.6 : 0.09, 0.5 * rnd(), 0.8).multiplyScalar(b);
-    c.toArray(col, i * 3);
-  }
-  const sg = new THREE.BufferGeometry();
-  sg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  sg.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  const stars = new THREE.Points(sg, new THREE.PointsMaterial({ size: 1.8, sizeAttenuation: false, vertexColors: true, depthWrite: false }));
-  stars.renderOrder = 2;
-  world.add(stars);
-
-  // Banded gas giant
-  const cv = document.createElement('canvas');
-  cv.width = 4;
-  cv.height = 128;
-  const g = cv.getContext('2d')!;
-  for (let y = 0; y < 128; y++) {
-    const t = noise(y * 0.13, 3.5, 7.5) * 0.7 + noise(y * 0.5, 9.5, 1.5) * 0.3;
-    c.set(0x7a3a70).lerp(_c.set(0xffa468), smooth(t, 0.2, 0.75));
-    g.fillStyle = `#${c.getHexString()}`;
-    g.fillRect(0, y, 4, 1);
-  }
-  const bands = new THREE.CanvasTexture(cv);
-  bands.colorSpace = THREE.SRGBColorSpace;
-  const giant = new THREE.Group();
-  giant.position.copy(GIANT_DIR).multiplyScalar(300);
-  giant.rotation.set(0.45, 0.2, 0.35);
-  // It is what lights the night side, so it visibly glows with the same warm colour.
-  giant.add(new THREE.Mesh(
-    new THREE.SphereGeometry(48, 40, 24),
-    new THREE.MeshStandardMaterial({ map: bands, roughness: 1, emissive: 0xffffff, emissiveMap: bands, emissiveIntensity: 0.3 }),
-  ));
-  const ringGeo = new THREE.RingGeometry(62, 104, 96, 8);
-  const rp = ringGeo.getAttribute('position');
-  const rc = new Float32Array(rp.count * 3);
-  for (let i = 0; i < rp.count; i++) {
-    const d = (Math.hypot(rp.getX(i), rp.getY(i)) - 62) / 42;
-    const k = (d > 0.45 && d < 0.6 ? 0.06 : 0.4) * (1 - d * 0.6);
-    c.set(0xf0b08a).multiplyScalar(k).toArray(rc, i * 3);
-  }
-  ringGeo.setAttribute('color', new THREE.BufferAttribute(rc, 3));
-  giant.add(new THREE.Mesh(
-    ringGeo.rotateX(-Math.PI / 2),
-    new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false }),
-  ));
-  world.add(giant);
-
-  const moon = new THREE.Mesh(new THREE.IcosahedronGeometry(11, 3), new THREE.MeshStandardMaterial({ color: 0x9aa4b8, flatShading: true, emissive: 0x101420 }));
-  moon.position.set(-0.75, -0.25, -0.5).normalize().multiplyScalar(280);
-  world.add(moon);
-
-  const sun = new THREE.Mesh(new THREE.SphereGeometry(7, 20, 12), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.3, 2.5, 2.7) }));
-  sun.position.copy(SUN_DIR).multiplyScalar(350);
-  world.add(sun);
-}
-
-/**
- * A thin glowing haze round the rock, so its silhouette stands out against space.
- * Brightness depends on how close the line of sight passes to the centre; the
- * colour turns from the sun's side to the giant's.
- */
-function buildHaze(world: THREE.Group): void {
-  const mat = new THREE.ShaderMaterial({
-    uniforms: {
-      uR: { value: R },
-      uSun: { value: SUN_DIR },
-      uGiant: { value: GIANT_DIR },
-      uCool: { value: new THREE.Color(0x3f8cff) },
-      uWarm: { value: new THREE.Color(0xff4a5a) },
+/** The large-scale colours of the ground; everything finer comes from the material's tiles. */
+function groundPaint(clusters: Cluster[], boulders: Boulder[]): GroundPaint {
+  return {
+    color(n, h, steep, open, out) {
+      const patch = noise(n.x * 3 + 9, n.y * 3 + 9, n.z * 3 + 9) * 0.7 + noise(n.x * 11 + 40, n.y * 11 + 40, n.z * 11 + 40) * 0.3;
+      out.copy(DUST).lerp(RUST, smooth(patch, 0.42, 0.66));
+      // Fine pale dust is blown off the heights and dark dust gathers in the hollows.
+      out.lerp(PALE, smooth(h, 0.6, 2.6) * 0.65);
+      out.lerp(FLOOR, smooth(-h, 0.4, 2) * 0.6);
+      let bare = smooth(steep, 0.015, 0.07) * 0.55 + smooth(patch, 0.55, 0.8) * 0.3 + (1 - smooth(open, 0.7, 0.95)) * 0.1;
+      CRATERS.forEach((c, i) => {
+        const q = craterDistance(n, c);
+        if (q > 1.7) return;
+        // Impacts throw fresh, bright rock over their rims.
+        const fresh = Math.exp(-(((q - 1.05) / 0.22) ** 2));
+        out.multiplyScalar(1 + 0.4 * fresh);
+        bare += 0.4 * fresh;
+        if (i < FLOOR_GLOW.length) out.multiplyScalar(1 - 0.35 * (1 - smooth(q, 0.3, 0.85)));
+      });
+      return Math.min(1, bare);
     },
-    vertexShader: /* glsl */ `
-      varying vec3 vPos; varying vec3 vCam;
-      void main() {
-        vPos = position;
-        vCam = (inverse(modelMatrix) * vec4(cameraPosition, 1.0)).xyz;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }`,
-    fragmentShader: /* glsl */ `
-      uniform float uR; uniform vec3 uSun; uniform vec3 uGiant; uniform vec3 uCool; uniform vec3 uWarm;
-      varying vec3 vPos; varying vec3 vCam;
-      void main() {
-        vec3 ray = normalize(vPos - vCam);
-        vec3 near = vCam - ray * dot(vCam, ray);
-        float x = clamp((length(near) - (uR - 2.0)) / 8.5, 0.0, 1.0);
-        float a = pow(1.0 - x, 3.0);
-        vec3 dir = normalize(near);
-        float sun = smoothstep(-0.5, 0.8, dot(dir, uSun));
-        float giant = smoothstep(-0.5, 0.8, dot(dir, uGiant));
-        gl_FragColor = vec4((uCool * (0.1 + 0.42 * sun) + uWarm * 0.36 * giant) * a, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }`,
-    transparent: true,
-    depthWrite: false,
-    side: THREE.BackSide,
-    blending: THREE.AdditiveBlending,
-  });
-  const haze = new THREE.Mesh(new THREE.SphereGeometry(R + 6.7, 48, 32), mat);
-  haze.renderOrder = -1;
-  world.add(haze);
+    glow: (n, out) => groundGlow(n, clusters, out),
+    crack: fissures,
+    shade(n) {
+      let k = 1;
+      for (const b of boulders) {
+        const d = R * n.angleTo(b.n) - b.r;
+        if (d < 1.1) k *= 0.45 + 0.55 * smooth(d, -0.4, 1.1);
+      }
+      for (const c of clusters) k *= 0.75 + 0.25 * smooth(R * n.angleTo(c.n), 0.1, 0.8);
+      return k;
+    },
+  };
 }
 
 /** Slow glowing motes hanging over the ground, moved entirely in the vertex shader. */
@@ -371,7 +162,32 @@ function buildSpores(world: THREE.Group, rnd: () => number, time: { value: numbe
   world.add(pts);
 }
 
-function placeClusters(boulders: Boulder[], rnd: () => number): Cluster[] {
+/**
+ * Where the obstacles stand. Gameplay depends on this, so it draws random
+ * numbers in a fixed order: changing how a boulder looks must not move it.
+ */
+export function placeBoulders(rnd: () => number): (Boulder & { spire: boolean; fwd: THREE.Vector3 })[] {
+  const list: (Boulder & { spire: boolean; fwd: THREE.Vector3 })[] = [];
+  const n = new THREE.Vector3();
+  while (list.length < 13) {
+    // Every third obstacle is an outcrop of tall spires, to break up the skyline.
+    const spire = list.length % 3 === 0;
+    seededUnit(rnd, n);
+    const r = spire ? 1.3 + rnd() * 0.5 : 1 + rnd();
+    if (n.angleTo(START_P) * R < 6 + r) continue;
+    // The glowing craters stay open: they are arenas and landmarks.
+    if (CRATERS.slice(0, FLOOR_GLOW.length).some((c) => craterDistance(n, c) < 1)) continue;
+    // Leave gaps wide enough for a brute to squeeze through.
+    if (list.some((b) => b.n.angleTo(n) * R < b.r + r + 3)) continue;
+    // The first outcrops were shaped with 22 draws from this generator; skipping as many keeps the map as it was.
+    if (spire) for (let i = 0; i < 22; i++) rnd();
+    const fwd = rotateTangent(anyTangent(n, new THREE.Vector3()), n, rnd() * 6);
+    list.push({ n: n.clone(), r, h: spire ? 4 : r * 1.3, spire, fwd });
+  }
+  return list;
+}
+
+export function placeClusters(boulders: Boulder[], rnd: () => number): Cluster[] {
   const list: Cluster[] = [];
   const n = new THREE.Vector3();
   const colors = [0x08a8e0, 0x7a1cff, 0x08c890, 0xe0208a];
@@ -383,32 +199,6 @@ function placeClusters(boulders: Boulder[], rnd: () => number): Cluster[] {
     list.push({ n: n.clone(), color: new THREE.Color(colors[list.length % colors.length]) });
   }
   return list;
-}
-
-function buildCrystals(world: THREE.Group, clusters: Cluster[], rnd: () => number): void {
-  const PER = 5;
-  const cones = new THREE.InstancedMesh(new THREE.ConeGeometry(0.2, 1, 5).translate(0, 0.4, 0), new THREE.MeshBasicMaterial(), clusters.length * PER);
-  cones.frustumCulled = false;
-  const m = new THREE.Vector3();
-  const t = new THREE.Vector3();
-  const mat = new THREE.Matrix4();
-  const q = new THREE.Quaternion();
-  const up = new THREE.Vector3(0, 1, 0);
-  const s = new THREE.Vector3();
-  clusters.forEach(({ n, color }, i) => {
-    for (let k = 0; k < PER; k++) {
-      anyTangent(n, t);
-      rotateTangent(t, n, (k / PER) * Math.PI * 2 + rnd());
-      m.copy(n);
-      const lean = t.clone();
-      advance(m, t, k ? 0.18 + rnd() * 0.28 : 0);
-      q.setFromUnitVectors(up, lean.multiplyScalar(k ? 0.25 + rnd() * 0.4 : 0.05).add(m).normalize());
-      mat.compose(m.multiplyScalar(surfaceRadius(m) - 0.15), q, s.set(0.8 + rnd() * 0.5, k ? 0.6 + rnd() * 0.9 : 1.8, 0.8 + rnd() * 0.5));
-      cones.setMatrixAt(i * PER + k, mat);
-      cones.setColorAt(i * PER + k, color.clone().multiplyScalar(0.7 + rnd() * 0.7));
-    }
-  });
-  world.add(cones);
 }
 
 /** A few real point lights that hop to whichever crystal clusters are closest to the ranger. */
@@ -454,78 +244,199 @@ class CrystalLights {
   }
 }
 
-/** A huddle of leaning, tapering stone spikes standing within `r` metres of the origin. */
-function spireGeometry(r: number, rnd: () => number): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
+function buildCrystals(world: THREE.Group, clusters: Cluster[], rnd: () => number, pulse: { value: number }): void {
+  const PER = 9;
+  const mesh = new THREE.InstancedMesh(crystalGeometry(), crystalMaterial(pulse), clusters.length * PER);
+  mesh.frustumCulled = false;
+  mesh.castShadow = true;
+  const m = new THREE.Vector3();
+  const t = new THREE.Vector3();
+  const mat = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const turn = new THREE.Quaternion();
+  const up = new THREE.Vector3(0, 1, 0);
+  const s = new THREE.Vector3();
+  clusters.forEach(({ n, color }, i) => {
+    for (let k = 0; k < PER; k++) {
+      // One tall crystal, a ring of lesser ones, and splinters round the edge.
+      const rank = k === 0 ? 0 : k < 5 ? 1 : 2;
+      anyTangent(n, t);
+      rotateTangent(t, n, k * 2.4 + rnd());
+      m.copy(n);
+      const lean = t.clone();
+      advance(m, t, rank ? 0.14 * rank + rnd() * 0.2 : 0);
+      q.setFromUnitVectors(up, lean.multiplyScalar(rank ? 0.22 + rnd() * 0.45 : 0.08).add(m).normalize());
+      q.multiply(turn.setFromAxisAngle(up, rnd() * 6));
+      const tall = rank === 0 ? 1.95 : rank === 1 ? 0.8 + rnd() * 0.65 : 0.3 + rnd() * 0.35;
+      const wide = (rank === 2 ? 0.45 : 0.85) + rnd() * 0.35;
+      mat.compose(m.multiplyScalar(surfaceRadius(m) - 0.06), q, s.set(wide, tall, wide));
+      mesh.setMatrixAt(i * PER + k, mat);
+      mesh.setColorAt(i * PER + k, color.clone().multiplyScalar(0.75 + rnd() * 0.5));
+    }
+  });
+  world.add(mesh);
+}
+
+/** Loose stones scattered over the ground. They are too small to stop anyone. */
+function buildRubble(boulders: Boulder[], mat: THREE.Material, high: boolean): THREE.InstancedMesh[] {
+  const rnd = mulberry(77);
+  const n = new THREE.Vector3(), fwd = new THREE.Vector3(), nrm = new THREE.Vector3();
+  const place = new THREE.Matrix4(), size = new THREE.Matrix4(), tint = new THREE.Color();
+  const make = (seg: number, count: number, lo: number, hi: number): THREE.InstancedMesh => {
+    const geo = stoneGeometry(seg, rnd, 9);
+    const pos = geo.getAttribute('position');
+    const mats = new Float32Array(pos.count * 2), white = new Float32Array(pos.count * 3).fill(1), none = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      mats[i * 2] = 0.85;
+      mats[i * 2 + 1] = 0.35 + 0.65 * smooth(pos.getY(i), -0.4, 0.5);
+    }
+    geo.setAttribute('aMat', new THREE.BufferAttribute(mats, 2));
+    geo.setAttribute('color', new THREE.BufferAttribute(white, 3));
+    geo.setAttribute('aGlow', new THREE.BufferAttribute(none, 3));
+    geo.setAttribute('aCrack', new THREE.BufferAttribute(none, 3));
+    const mesh = new THREE.InstancedMesh(geo, mat, count);
+    for (let i = 0; i < count; ) {
+      seededUnit(rnd, n);
+      // Rubble lies in drifts, and below the boulders it broke off.
+      const drift = noise(n.x * 5 + 12, n.y * 5 + 12, n.z * 5 + 12);
+      const near = boulders.some((b) => R * n.angleTo(b.n) < b.r + 1.6);
+      if (rnd() > smooth(drift, 0.4, 0.75) + (near ? 0.6 : 0.06)) continue;
+      const r = lo + (hi - lo) * rnd() ** 3;
+      rotateTangent(anyTangent(n, fwd), n, rnd() * 6);
+      surfaceMatrix(place, n, fwd, r * 0.05);
+      size.makeScale(r * (0.8 + rnd() * 0.5), r * (0.5 + rnd() * 0.35), r * (0.8 + rnd() * 0.5));
+      mesh.setMatrixAt(i, place.multiply(size));
+      const steep = 1 - surfaceNormal(n, nrm).dot(n);
+      mesh.setColorAt(i, tint.copy(STONE).lerp(RUST, drift * 0.7).multiplyScalar(0.75 + rnd() * 0.5 - steep));
+      i++;
+    }
+    mesh.frustumCulled = false;
+    mesh.receiveShadow = true;
+    return mesh;
+  };
+  const stones = [
+    make(high ? 5 : 3, high ? 130 : 70, 0.1, 0.34),
+    make(high ? 5 : 3, high ? 130 : 70, 0.1, 0.3),
+    make(high ? 3 : 2, high ? 900 : 260, 0.035, 0.11),
+  ];
+  // Pebbles are too small for the shadow map to resolve.
+  stones[0].castShadow = stones[1].castShadow = true;
+  return stones;
+}
+
+/** Triangles spent on each preset: cells along a cube edge for the ground and the boulders, detail level of the spires. */
+const DETAIL = { high: { ground: 104, boulder: 20, spire: 2 }, low: { ground: 60, boulder: 10, spire: 1 } } as const;
+
+function buildStone(boulders: ReturnType<typeof placeBoulders>, clusters: Cluster[], mat: THREE.Material, high: boolean): THREE.Group {
+  const detail = DETAIL[high ? 'high' : 'low'];
+  const group = new THREE.Group();
+  const ground = new THREE.Mesh(terrainGeometry(detail.ground, groundPaint(clusters, boulders)), mat);
+  ground.receiveShadow = true;
+
   const m = new THREE.Matrix4();
-  for (let i = 0; i < 6; i++) {
-    const tall = i === 0 ? 5.4 : 2 + rnd() * 2.4;
-    const w = r * (i === 0 ? 0.62 : 0.34 + rnd() * 0.16);
-    const a = (i / 5) * Math.PI * 2 + rnd() * 0.5;
-    const d = i === 0 ? 0 : r - w;
-    const g = new THREE.CylinderGeometry(w * 0.16, w, tall, 6, 3).translate(0, tall / 2, 0).toNonIndexed();
-    // Lean outward, more for the outer ones.
-    m.makeRotationFromEuler(new THREE.Euler(Math.sin(a) * 0.2 * (i ? 1 : 0.5), rnd() * 6, -Math.cos(a) * 0.2 * (i ? 1 : 0.5)));
-    m.setPosition(Math.cos(a) * d, 0, Math.sin(a) * d);
-    parts.push(g.applyMatrix4(m));
-  }
-  return mergeGeometries(parts)!;
+  const parts = boulders.map((b, i) => {
+    const rnd = mulberry(300 + i);
+    const geo = b.spire ? spireGeometry(b.r, rnd, detail.spire) : stoneGeometry(detail.boulder, rnd).scale(b.r * 1.12, b.r * 1.05, b.r * 1.12);
+    return geo.applyMatrix4(surfaceMatrix(m, b.n, b.fwd, b.spire ? -0.6 : b.r * 0.3));
+  });
+  const stones = new THREE.Mesh(dressStone(mergeGeometries(parts)!, STONE), mat);
+  stones.castShadow = stones.receiveShadow = true;
+  stones.layers.enable(STATIC);
+
+  // The ground casts its shadow through a cheap stand-in that no camera sees.
+  const proxy = new THREE.Mesh(shadowProxy(high ? 44 : 32), new THREE.MeshBasicMaterial());
+  proxy.castShadow = true;
+  proxy.layers.set(STATIC);
+  group.add(ground, stones, proxy, ...buildRubble(boulders, mat, high));
+  return group;
 }
 
 /** The rock and its surroundings: terrain, boulders, crystals, sky, and every light that turns with them. */
 export class Environment {
-  readonly boulders: Boulder[] = [];
+  readonly boulders: Boulder[];
+  readonly textures: WorldTextures;
+  readonly sun: THREE.DirectionalLight;
   private time = { value: 0 };
   private pulse = { value: 1 };
   private pointScale = { value: 500 };
   private crystals: CrystalLights;
+  private stone: Partial<Record<'high' | 'low', THREE.Group>> = {};
+  private clusters: Cluster[];
+  private placed: ReturnType<typeof placeBoulders>;
+  private high = true;
+  /** the sun's shadow matrix in the rock's frame, once a frozen shadow map has been drawn */
+  private frozen: THREE.Matrix4 | null = null;
+  private inverse = new THREE.Matrix4();
 
-  constructor(world: THREE.Group) {
+  constructor(private world: THREE.Group) {
     const rnd = mulberry(1998);
-    this.placeBoulders(world, rnd);
-    const clusters = placeClusters(this.boulders, rnd);
-    world.add(buildRock(clusters, rnd, this.pulse));
-    buildCrystals(world, clusters, rnd);
+    this.boulders = this.placed = placeBoulders(rnd);
+    const clusters = (this.clusters = placeClusters(this.boulders, rnd));
+    this.textures = new WorldTextures(BAND, surroundings());
+    buildCrystals(world, clusters, rnd, this.pulse);
     this.crystals = new CrystalLights(world, clusters, 3);
 
-    const sun = new THREE.DirectionalLight(SUN_COLOR, 1.5);
+    const sun = (this.sun = new THREE.DirectionalLight(SUN_COLOR, 3.1));
     sun.position.copy(SUN_DIR).multiplyScalar(60);
-    const shine = new THREE.DirectionalLight(SHINE_COLOR, 1.25);
+    // The map covers the whole rock and is fixed to it, so shadow edges do not crawl while the world turns.
+    const cam = sun.shadow.camera;
+    cam.left = cam.bottom = -23;
+    cam.right = cam.top = 23;
+    cam.near = 30;
+    cam.far = 85;
+    sun.shadow.bias = -0.0006;
+    sun.shadow.normalBias = 0.05;
+    sun.castShadow = true;
+    const shine = new THREE.DirectionalLight(SHINE_COLOR, 0.95);
     shine.position.copy(GIANT_DIR).multiplyScalar(60);
     world.add(sun, sun.target, shine, shine.target);
 
-    buildSky(world, rnd);
-    buildHaze(world);
+    buildSky(world, rnd, this.textures, this.pointScale);
     buildSpores(world, rnd, this.time, this.pointScale);
   }
 
-  private placeBoulders(world: THREE.Group, rnd: () => number): void {
-    const list = this.boulders;
-    const mat = new THREE.MeshStandardMaterial({ color: 0x8a8078, flatShading: true, roughness: 0.9 });
-    const n = new THREE.Vector3();
-    const fwd = new THREE.Vector3();
-    while (list.length < 13) {
-      // Every third obstacle is an outcrop of tall spires, to break up the skyline.
-      const spire = list.length % 3 === 0;
-      seededUnit(rnd, n);
-      const r = spire ? 1.3 + rnd() * 0.5 : 1 + rnd();
-      if (n.angleTo(START_P) * R < 6 + r) continue;
-      // The glowing craters stay open: they are arenas and landmarks.
-      if (CRATERS.slice(0, FLOOR_GLOW.length).some((c) => craterDistance(n, c) < 1)) continue;
-      // Leave gaps wide enough for a brute to squeeze through.
-      if (list.some((b) => b.n.angleTo(n) * R < b.r + r + 3)) continue;
-      list.push({ n: n.clone(), r, h: spire ? 4 : r * 1.3 });
-      const mesh = new THREE.Mesh(spire ? spireGeometry(r, rnd) : new THREE.DodecahedronGeometry(r * 1.08), mat);
-      mesh.matrixAutoUpdate = false;
-      rotateTangent(anyTangent(n, fwd), n, rnd() * 6);
-      surfaceMatrix(mesh.matrix, n, fwd, spire ? -0.6 : r * 0.3);
-      mesh.castShadow = mesh.receiveShadow = true;
-      world.add(mesh);
-    }
+  /** Builds what the preset needs on first use, and repaints the textures. */
+  setQuality(high: boolean, renderer: THREE.WebGLRenderer): void {
+    this.high = high;
+    this.crystals.lights.forEach((l, i) => (l.visible = high || i < 1));
+    const key = high ? 'high' : 'low';
+    performance.mark('stone');
+    if (!this.stone[key]) this.world.add((this.stone[key] = buildStone(this.placed, this.clusters, rockMaterial(this.textures, this.pulse, high), high)));
+    for (const k of ['high', 'low'] as const) if (this.stone[k]) this.stone[k].visible = k === key;
+    performance.measure('phobos-geometry', 'stone');
+
+    const shadow = this.sun.shadow;
+    const size = high ? 2048 : 1024;
+    if (shadow.mapSize.x !== size) shadow.map?.dispose(), (shadow.map = null);
+    shadow.mapSize.set(size, size);
+    shadow.radius = high ? 2.2 : 1.5;
+    // High redraws the sun's shadows every frame. Low draws those of the landscape once: they are fixed to the rock.
+    shadow.autoUpdate = high;
+    shadow.camera.layers.set(STATIC);
+    if (high) shadow.camera.layers.enable(0);
+    this.repaint(renderer);
   }
 
-  setQuality(high: boolean): void {
-    this.crystals.lights.forEach((l, i) => (l.visible = high || i < 1));
+  /** Paint the generated textures again, after a change of preset or a lost GL context. */
+  repaint(renderer: THREE.WebGLRenderer): void {
+    performance.mark('textures');
+    this.textures.bake(renderer, this.high);
+    performance.measure('phobos-textures', 'textures');
+    this.frozen = null;
+    this.sun.shadow.needsUpdate = true;
+  }
+
+  /** Call around drawing the scene, with the rock in its final position. */
+  beforeRender(): void {
+    const { shadow } = this.sun;
+    shadow.camera.up.set(0, 1, 0).applyQuaternion(this.world.quaternion);
+    if (!this.frozen || this.high) return;
+    this.world.updateMatrixWorld();
+    shadow.matrix.multiplyMatrices(this.frozen, this.inverse.copy(this.world.matrixWorld).invert());
+  }
+
+  afterRender(): void {
+    if (!this.high && !this.frozen) this.frozen = this.sun.shadow.matrix.clone().multiply(this.world.matrixWorld);
   }
 
   /** Pixels per metre at one metre's distance, for the point sprites. */

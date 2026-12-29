@@ -1,13 +1,11 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { R } from './config';
 import { Decals, FlashLights, Gibs, Particles, Rings } from './fx';
 import { buildRanger, type RangerModel } from './models';
+import { PostChain } from './render-post';
 import { surfaceRadius } from './sphere';
 import { Environment, type Boulder } from './world';
+import { torchTexture } from './world-textures';
 
 export type Quality = 'high' | 'low';
 
@@ -46,7 +44,8 @@ export class Stage {
   trauma = 0;
   muzzleHeat = 0;
 
-  private composer: EffectComposer;
+  private post: PostChain;
+  private beam: THREE.Mesh;
   private flashlight: THREE.SpotLight;
   private muzzleLight: THREE.PointLight;
   private laserPos: THREE.BufferAttribute;
@@ -59,8 +58,9 @@ export class Stage {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setClearColor(0x020308);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.05;
     this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const { scene, world } = this;
     scene.add(world);
@@ -70,18 +70,22 @@ export class Stage {
     this.rings = new Rings(world, 16);
     this.flashes = new FlashLights(world, 3);
 
-    scene.add(new THREE.HemisphereLight(0x7a88e0, 0x54304a, 0.95));
+    // Most ambient light comes from the environment map; this adds what the ground throws back up.
+    scene.add(new THREE.HemisphereLight(0x5a6890, 0x5a4438, 0.35));
 
-    this.flashlight = new THREE.SpotLight(0xfff0d8, 62, 34, 0.6, 0.7, 1.1);
+    this.flashlight = new THREE.SpotLight(0xfff1dc, 105, 38, 0.62, 0.45, 1.15);
     this.flashlight.position.set(0.25, 3, -0.6);
     this.flashlight.target.position.set(0, -2.2, -8);
+    this.flashlight.map = torchTexture();
     this.flashlight.shadow.mapSize.set(1024, 1024);
     this.flashlight.shadow.camera.near = 0.4;
     this.flashlight.shadow.bias = -0.002;
     this.flashlight.shadow.normalBias = 0.04;
-    scene.add(this.flashlight, this.flashlight.target);
+    this.flashlight.shadow.radius = 2.5;
+    this.beam = torchBeam();
+    scene.add(this.flashlight, this.flashlight.target, this.beam);
 
-    const halo = new THREE.PointLight(0xa8c4ff, 14, 13, 1.7);
+    const halo = new THREE.PointLight(0xb8ccff, 9, 13, 1.7);
     halo.position.set(0.8, 3.4, 1.8);
     this.muzzleLight = new THREE.PointLight(0xffffff, 0, 12, 1.6);
     this.muzzleLight.position.set(0.3, 1.5, -1.9);
@@ -107,11 +111,9 @@ export class Stage {
     this.laser.frustumCulled = false;
     scene.add(this.laser);
 
-    const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
-    this.composer = new EffectComposer(this.renderer, rt);
-    this.composer.addPass(new RenderPass(scene, this.camera));
-    this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.5, 0.45, 1));
-    this.composer.addPass(new OutputPass());
+    this.post = new PostChain(this.renderer);
+    // Generated textures live only on the GPU, so a lost context takes them with it.
+    canvas.addEventListener('webglcontextrestored', () => this.paint());
 
     addEventListener('resize', () => this.resize());
   }
@@ -121,18 +123,26 @@ export class Stage {
     this.fx = q === 'high' ? 1 : 0.5;
     this.flashlight.castShadow = q === 'high';
     this.flashes.lights.forEach((l, i) => (l.visible = q === 'high' || i < 1));
-    this.env.setQuality(q === 'high');
+    this.env.setQuality(q === 'high', this.renderer);
+    this.scene.environment = this.env.textures.env!.texture;
+    if (q === 'low') this.post.release();
     this.resize();
+  }
+
+  private paint(): void {
+    this.env.repaint(this.renderer);
+    this.scene.environment = this.env.textures.env!.texture;
   }
 
   resize(): void {
     const w = Math.max(1, innerWidth);
     const h = Math.max(1, innerHeight);
-    const ratio = Math.min(devicePixelRatio || 1, this.quality === 'high' ? 2 : 1.5);
+    // Dense displays are capped by total pixels: above that, nobody sees the difference but the GPU feels it.
+    const cap = this.quality === 'high' ? Math.min(2, Math.max(1, Math.sqrt(4.5e6 / (w * h)))) : 1.5;
+    const ratio = Math.min(devicePixelRatio || 1, cap);
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(w, h, false);
-    this.composer.setPixelRatio(ratio);
-    this.composer.setSize(w, h);
+    if (this.quality === 'high') this.post.setSize(Math.floor(w * ratio), Math.floor(h * ratio));
     this.camera.aspect = w / h;
     this.camera.fov = this.camera.aspect < 1 ? 75 : 60;
     this.camera.updateProjectionMatrix();
@@ -157,6 +167,8 @@ export class Stage {
     this.world.quaternion.setFromRotationMatrix(_m).invert();
     const ground = surfaceRadius(p);
     this.world.position.y = -ground;
+    // Reflections turn with the sky.
+    this.scene.environmentRotation.setFromQuaternion(this.world.quaternion);
 
     // Terrain near the ranger steers the flashlight and camera; smoothed, so bumps do not jerk the view.
     const rise = (dist: number) => surfaceRadius(_n.copy(p).addScaledVector(f, Math.tan(dist / R))) - ground;
@@ -164,6 +176,7 @@ export class Stage {
     this.ahead += ((rise(5) + rise(8)) / 2 - this.ahead) * k;
     this.behind += (Math.max(rise(-3), rise(-6), 0) - this.behind) * k;
     this.flashlight.target.position.y = -1.7 + this.ahead * 0.9;
+    this.beam.rotation.x = Math.atan2(this.flashlight.target.position.y + 0.2 - this.beam.position.y, 9);
 
     for (let i = 0; i < LASER_POINTS; i++) {
       const a = (1.5 + (i / (LASER_POINTS - 1)) * LASER_REACH) / R;
@@ -207,7 +220,44 @@ export class Stage {
     );
     cam.lookAt(0, 0.8 + this.ahead * 0.35 + this.behind * 0.3, -5 + 2 * k);
     cam.rotateZ(s * 0.05 * Math.sin(t * 53 + 2));
-    if (this.quality === 'high') this.composer.render();
+    this.beam.visible = this.ranger.root.visible;
+    this.env.beforeRender();
+    if (this.quality === 'high') this.post.render(this.scene, cam, performance.now() / 1000);
     else this.renderer.render(this.scene, cam);
+    this.env.afterRender();
   }
+}
+
+/** Dust lit up in the flashlight's beam: a cone from the gun's lens, soft at its edges and fading with distance. */
+function torchBeam(): THREE.Mesh {
+  const LONG = 7.5;
+  // Points along -Z from the origin.
+  const geo = new THREE.CylinderGeometry(0.06, 1.5, LONG, 32, 1, true).translate(0, -LONG / 2, 0).rotateX(Math.PI / 2);
+  const mat = new THREE.ShaderMaterial({
+    vertexShader: /* glsl */ `
+      varying vec3 vN; varying vec3 vP; varying float vFar;
+      void main() {
+        vFar = -position.z / ${LONG.toFixed(1)};
+        vN = normalMatrix * normal;
+        vP = (modelViewMatrix * vec4(position, 1.0)).xyz;
+        gl_Position = projectionMatrix * vec4(vP, 1.0);
+      }`,
+    fragmentShader: /* glsl */ `
+      varying vec3 vN; varying vec3 vP; varying float vFar;
+      void main() {
+        // The line of sight crosses the most lit dust in the middle of the cone.
+        float across = abs(dot(normalize(vN), normalize(vP)));
+        float a = across * across * across * pow(1.0 - vFar, 1.8) * smoothstep(0.0, 0.05, vFar) * 0.085;
+        gl_FragColor = vec4(vec3(1.0, 0.94, 0.84) * a, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+  });
+  const beam = new THREE.Mesh(geo, mat);
+  beam.position.set(0.18, 1.15, -1.35);
+  return beam;
 }
