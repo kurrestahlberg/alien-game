@@ -23,7 +23,13 @@ async function open(query, viewport = { width: 960, height: 540 }, touch = false
   page.on('pageerror', (e) => errors.push(`${query}: ${e.message}`));
   page.on('console', (m) => m.type() === 'error' && errors.push(`${query}: ${m.text()}`));
   await page.goto(base + query);
-  await page.waitForFunction(() => !!window.__game);
+  try {
+    // Textures and models are generated at start; allow for slow software rendering in CI.
+    await page.waitForFunction(() => !!window.__game, null, { timeout: 120_000 });
+  } catch (e) {
+    console.error(`game did not start for "${query}"; page errors so far:\n  ${errors.join('\n  ') || '(none)'}`);
+    throw e;
+  }
   return page;
 }
 const run = (page, seconds) => page.evaluate((s) => window.__game.debugRun(s), seconds);
