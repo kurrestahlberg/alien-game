@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { R } from './config';
+import { daylight } from './daylight';
 import { DECAL_GRID, SPLAT, bloodTone, cellUv, decalAtlas, type SplatKind } from './fx-textures';
 import { anyTangent, rotateTangent, surfaceNormal, surfaceRadius, toTangent } from './sphere';
 
@@ -22,7 +23,7 @@ function splatShader(mat: THREE.Material, uniforms: Record<string, THREE.IUnifor
       .replace('#include <common>', '#include <common>\nattribute vec2 aSplat; varying vec2 vSplat; varying vec2 vAt;')
       .replace('#include <uv_vertex>', '#include <uv_vertex>\nvSplat = aSplat; vAt = uv;');
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform sampler2D uSplats; uniform float uTime; varying vec2 vSplat; varying vec2 vAt;')
+      .replace('#include <common>', '#include <common>\nuniform sampler2D uSplats; uniform float uTime; uniform float uLit; varying vec2 vSplat; varying vec2 vAt;')
       .replace(
         '#include <color_fragment>',
         `vec4 splat = texture2D(uSplats, vAt);
@@ -51,8 +52,8 @@ function splatShader(mat: THREE.Material, uniforms: Record<string, THREE.IUnifor
       )
       .replace(
         '#include <emissivemap_fragment>',
-        `// Alien fluid keeps a trace of its own light; embers in soot glow for a few seconds.
-        totalEmissiveRadiance += (1.0 - soot) * vColor.rgb * mix(0.1, 0.03, splat.b) * mix(0.5, 1.0, wet);
+        `// By day alien fluid keeps a trace of light, so its colour shows; embers in soot glow for a few seconds.
+        totalEmissiveRadiance += (1.0 - soot) * vColor.rgb * mix(0.1, 0.03, splat.b) * mix(0.5, 1.0, wet) * mix(0.12, 1.5, uLit);
         float ember = soot * splat.b * splat.a * max(0.0, 1.0 - age / 7.0);
         totalEmissiveRadiance += vec3(3.4, 0.75, 0.08) * ember * ember * (0.75 + 0.25 * sin(uTime * 9.0 + vAt.x * 90.0));`,
       );
@@ -100,7 +101,7 @@ export class Decals {
     const common = { vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 };
     this.glossy = new THREE.MeshStandardMaterial({ ...common, metalness: 0 });
     this.matte = new THREE.MeshLambertMaterial(common);
-    for (const m of [this.glossy, this.matte]) splatShader(m, { uSplats: this.atlas, uTime: this.time });
+    for (const m of [this.glossy, this.matte]) splatShader(m, { uSplats: this.atlas, uTime: this.time, uLit: daylight.uniforms.rim });
     this.mesh = new THREE.Mesh(geo, this.glossy);
     this.mesh.receiveShadow = true;
     this.mesh.frustumCulled = false;

@@ -54,15 +54,15 @@ void main() {
 }`;
 
 const COMBINE = /* glsl */ `${DEPTH}
-uniform sampler2D tScene; uniform sampler2D tShade;
+uniform sampler2D tScene; uniform sampler2D tShade; uniform float uDay; uniform float uGlare;
 void main() {
   vec3 c = texture2D(tScene, vUv).rgb;
   float z = viewZ(vUv);
   if (z < 70.0) {
     // Things that glow are not darkened by their neighbours.
     float light = max(c.r, max(c.g, c.b));
-    c *= mix(texture2D(tShade, vUv).r, 1.0, smoothstep(0.5, 1.6, light));
-    c = mix(c, vec3(0.020, 0.026, 0.042), 1.0 - exp(-max(0.0, z - 9.0) * 0.016));
+    c *= mix(texture2D(tShade, vUv).r, 1.0, smoothstep(0.45 * uGlare, 1.45 * uGlare, light));
+    c = mix(c, mix(vec3(0.0004, 0.0006, 0.0012), vec3(0.060, 0.070, 0.095), uDay), 1.0 - exp(-max(0.0, z - 9.0) * 0.016));
   }
   // A stray infinite pixel would spread over the whole picture in the bloom.
   gl_FragColor = vec4(min(c, vec3(60.0)), 1.0);
@@ -88,6 +88,10 @@ void main() {
  * ambient occlusion and depth haze, bloom, and the final film look.
  */
 export class PostChain {
+  /** daylight around the ranger, 0..1 */
+  daylight = 1;
+  /** brightness above which things glow; sunlit ground must stay below it */
+  glare = 1.1;
   readonly bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.42, 0.55, 1.15);
   private scene: THREE.WebGLRenderTarget;
   private hdr = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
@@ -102,6 +106,8 @@ export class PostChain {
     uTexel: { value: new THREE.Vector2() },
     uTime: { value: 0 },
     uAspect: { value: 1 },
+    uDay: { value: 1 },
+    uGlare: { value: 1.1 },
   };
   private quad = new FullScreenQuad();
   private occlusion = this.pass(OCCLUSION);
@@ -148,6 +154,8 @@ export class PostChain {
     r.setRenderTarget(this.scene);
     r.render(scene, camera);
 
+    u.uDay.value = this.daylight;
+    u.uGlare.value = this.bloom.threshold = this.glare;
     const tan = Math.tan((camera.fov * Math.PI) / 360);
     u.uClip.value.set(camera.near, camera.far);
     u.uTan.value.set(tan * camera.aspect, tan);

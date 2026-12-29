@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { R } from './config';
+import { daylight } from './daylight';
 import { P, type Particles } from './fx-particles';
 import { grainTexture } from './fx-textures';
 import { anyTangent, surfaceRadius } from './sphere';
@@ -46,7 +47,7 @@ const vertexShader = /* glsl */ `
   }`;
 
 const fragmentShader = /* glsl */ `
-  uniform sampler2D uNoise; uniform vec3 uColor; uniform float uFade; uniform float uTurns; uniform float uTime; uniform float uDust; uniform float uGlow;
+  uniform sampler2D uNoise; uniform vec3 uColor; uniform float uFade; uniform float uTurns; uniform float uTime; uniform float uDust; uniform float uGlow; uniform float uLit;
   varying vec2 vAt;
   void main() {
     // x runs round the ring, y from the trailing edge (0) to the front (1).
@@ -60,7 +61,7 @@ const fragmentShader = /* glsl */ `
     // Dust torn into streaks behind the front.
     float dust = body * smoothstep(0.75 - 0.5 * body, 1.15 - 0.4 * body, n + 0.15) * uFade;
     float edge = front * (0.1 + 2.0 * n * n * n) * uFade;
-    vec3 col = uColor * uGlow * (edge * 1.35 + body * body * n * n * 0.4 * uFade) + vec3(0.2, 0.185, 0.18) * dust * uDust;
+    vec3 col = uColor * uGlow * (edge * 1.35 + body * body * n * n * 0.4 * uFade) + vec3(0.2, 0.185, 0.18) * (0.15 + 1.35 * uLit) * dust * uDust;
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -100,7 +101,7 @@ export class Rings {
       geo.setAttribute('aAt', new THREE.Float32BufferAttribute(at, 2));
       geo.setIndex(index);
       const mat = new THREE.ShaderMaterial({
-        uniforms: { uNoise: this.grain, uTime: this.time, uColor: { value: new THREE.Color() }, uFade: { value: 1 }, uTurns: { value: 4 }, uDust: { value: 1 }, uGlow: { value: 1 } },
+        uniforms: { uNoise: this.grain, uTime: this.time, uColor: { value: new THREE.Color() }, uFade: { value: 1 }, uTurns: { value: 4 }, uDust: { value: 1 }, uGlow: { value: 1 }, uLit: daylight.uniforms.rim },
         vertexShader,
         fragmentShader,
         transparent: true,

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { R } from './config';
+import { daylight } from './daylight';
 import { Decals, FlashLights, Gibs, Particles, Rings } from './fx';
 import { buildRanger, type RangerModel } from './models';
 import { PostChain } from './render-post';
@@ -13,6 +14,10 @@ const _m = new THREE.Matrix4();
 const _r = new THREE.Vector3();
 const _b = new THREE.Vector3();
 const _n = new THREE.Vector3();
+
+const _q = new THREE.Quaternion();
+const DAY_SKY = new THREE.Color(0xa9b4c8);
+const DUSK_SKY = new THREE.Color(0x4a62a8);
 
 const LASER_POINTS = 40;
 const LASER_REACH = 13;
@@ -47,6 +52,8 @@ export class Stage {
   private post: PostChain;
   private beam: THREE.Mesh;
   private flashlight: THREE.SpotLight;
+  private bounce: THREE.HemisphereLight;
+  private halo: THREE.PointLight;
   private muzzleLight: THREE.PointLight;
   private laserPos: THREE.BufferAttribute;
   private time = 0;
@@ -58,7 +65,6 @@ export class Stage {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setClearColor(0x020308);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
@@ -70,10 +76,12 @@ export class Stage {
     this.rings = new Rings(world, 16);
     this.flashes = new FlashLights(world, 3);
 
+    // The strengths of these follow the time of day; see applyDaylight().
     // Most ambient light comes from the environment map; this adds what the ground throws back up.
-    scene.add(new THREE.HemisphereLight(0x5a6890, 0x5a4438, 0.35));
+    this.bounce = new THREE.HemisphereLight(DAY_SKY, 0x8a6f5c, 0);
+    scene.add(this.bounce);
 
-    this.flashlight = new THREE.SpotLight(0xfff1dc, 105, 38, 0.62, 0.45, 1.15);
+    this.flashlight = new THREE.SpotLight(0xfff1dc, 0, 38, 0.66, 0.5, 1.15);
     this.flashlight.position.set(0.25, 3, -0.6);
     this.flashlight.target.position.set(0, -2.2, -8);
     this.flashlight.map = torchTexture();
@@ -85,11 +93,11 @@ export class Stage {
     this.beam = torchBeam();
     scene.add(this.flashlight, this.flashlight.target, this.beam);
 
-    const halo = new THREE.PointLight(0xb8ccff, 9, 13, 1.7);
-    halo.position.set(0.8, 3.4, 1.8);
+    this.halo = new THREE.PointLight(0xb8ccff, 0, 13, 1.7);
+    this.halo.position.set(0.8, 3.4, 1.8);
     this.muzzleLight = new THREE.PointLight(0xffffff, 0, 12, 1.6);
     this.muzzleLight.position.set(0.3, 1.5, -1.9);
-    scene.add(halo, this.muzzleLight);
+    scene.add(this.halo, this.muzzleLight);
 
     this.ranger = buildRanger();
     scene.add(this.ranger.root);
@@ -167,8 +175,6 @@ export class Stage {
     this.world.quaternion.setFromRotationMatrix(_m).invert();
     const ground = surfaceRadius(p);
     this.world.position.y = -ground;
-    // Reflections turn with the sky.
-    this.scene.environmentRotation.setFromQuaternion(this.world.quaternion);
 
     // Terrain near the ranger steers the flashlight and camera; smoothed, so bumps do not jerk the view.
     const rise = (dist: number) => surfaceRadius(_n.copy(p).addScaledVector(f, Math.tan(dist / R))) - ground;
@@ -189,6 +195,7 @@ export class Stage {
 
   /** Advance effects by simulation time. */
   updateFx(dt: number, p: THREE.Vector3): void {
+    daylight.advance(dt, p);
     this.env.update(p, dt);
     this.particles.update(dt);
     this.gibs.update(dt);
@@ -208,7 +215,25 @@ export class Stage {
     this.trauma = 0;
   }
 
+  /** Set every light, the exposure and the sky's position for the current hour. */
+  private applyDaylight(): void {
+    const { level, day, turn } = daylight;
+    this.renderer.toneMappingExposure = level.exposure;
+    this.scene.environmentIntensity = level.ambient;
+    // Reflections turn with the sky.
+    this.scene.environmentRotation.setFromQuaternion(_q.multiplyQuaternions(this.world.quaternion, turn));
+    this.bounce.intensity = level.bounce;
+    this.bounce.color.lerpColors(DUSK_SKY, DAY_SKY, day);
+    this.halo.intensity = level.halo;
+    this.halo.distance = level.haloReach;
+    this.flashlight.intensity = level.torch;
+    this.post.glare = level.bloom;
+    this.post.daylight = day;
+    this.env.applyDaylight();
+  }
+
   render(): void {
+    this.applyDaylight();
     const k = this.pitch;
     const cam = this.camera;
     const s = this.trauma * this.trauma;
@@ -234,6 +259,7 @@ function torchBeam(): THREE.Mesh {
   // Points along -Z from the origin.
   const geo = new THREE.CylinderGeometry(0.06, 1.5, LONG, 32, 1, true).translate(0, -LONG / 2, 0).rotateX(Math.PI / 2);
   const mat = new THREE.ShaderMaterial({
+    uniforms: { uBeam: daylight.uniforms.beam },
     vertexShader: /* glsl */ `
       varying vec3 vN; varying vec3 vP; varying float vFar;
       void main() {
@@ -243,12 +269,12 @@ function torchBeam(): THREE.Mesh {
         gl_Position = projectionMatrix * vec4(vP, 1.0);
       }`,
     fragmentShader: /* glsl */ `
-      varying vec3 vN; varying vec3 vP; varying float vFar;
+      uniform float uBeam; varying vec3 vN; varying vec3 vP; varying float vFar;
       void main() {
         // The line of sight crosses the most lit dust in the middle of the cone.
         float across = abs(dot(normalize(vN), normalize(vP)));
         float a = across * across * across * pow(1.0 - vFar, 1.8) * smoothstep(0.0, 0.05, vFar) * 0.085;
-        gl_FragColor = vec4(vec3(1.0, 0.94, 0.84) * a, 1.0);
+        gl_FragColor = vec4(vec3(1.0, 0.94, 0.84) * a * uBeam, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,

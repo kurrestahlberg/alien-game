@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { R } from './config';
+import { SUN_DIR, daylight } from './daylight';
 import type { WorldTextures } from './world-textures';
 
-/** The two big lights sit on opposite sides, so every part of the rock is lit by one, the other, or their overlap. */
-export const SUN_DIR = new THREE.Vector3(-0.55, 0.35, 0.75).normalize();
+/** All directions here are in the sky's own frame; see daylight.ts. The giant stands nearly opposite the sun. */
 export const GIANT_DIR = new THREE.Vector3(0.42, -0.02, -1).normalize();
 /** Pole of the great circle that the Milky Way follows. */
 export const BAND = new THREE.Vector3(0.4, 0.75, 0.5).normalize();
@@ -67,7 +67,7 @@ function buildStars(world: THREE.Group, rnd: () => number, scale: { value: numbe
   geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
   geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
   const stars = new THREE.Points(geo, new THREE.ShaderMaterial({
-    uniforms: { uScale: scale },
+    uniforms: { uScale: scale, uStars: daylight.uniforms.stars },
     // Sized by the picture's height, so stars stay equally fine on every display.
     vertexShader: /* glsl */ `
       attribute vec3 aColor; attribute float aSize; uniform float uScale; varying vec3 vCol;
@@ -77,10 +77,10 @@ function buildStars(world: THREE.Group, rnd: () => number, scale: { value: numbe
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */ `
-      varying vec3 vCol;
+      uniform float uStars; varying vec3 vCol;
       void main() {
         float r = length(gl_PointCoord - 0.5) * 2.0;
-        gl_FragColor = vec4(vCol * exp(-r * r * 4.5), 1.0);
+        gl_FragColor = vec4(vCol * exp(-r * r * 4.5) * uStars, 1.0);
         ${OUT}
       }`,
     blending: THREE.AdditiveBlending,
@@ -211,16 +211,17 @@ function buildMoon(world: THREE.Group, tex: WorldTextures): void {
 function buildSun(world: THREE.Group): void {
   const size = 150;
   const sun = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.ShaderMaterial({
+    uniforms: { uWarm: daylight.uniforms.warm },
     vertexShader: 'varying vec2 vP; void main() { vP = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: /* glsl */ `
-      varying vec2 vP;
+      uniform float uWarm; varying vec2 vP;
       void main() {
         float r = length(vP), a = atan(vP.y, vP.x), edge = 1.0 - smoothstep(0.55, 1.0, r);
         float disc = 1.0 - smoothstep(0.036, 0.044, r);
         float glare = 0.011 / (r * r + 0.004) + 0.05 / (r + 0.05);
         // Diffraction spikes of a six-bladed aperture.
         float spikes = pow(abs(cos(a * 3.0 + 0.3)), 90.0) * 0.05 / (r + 0.03) + pow(abs(sin(a * 11.0) * cos(a * 7.0)), 14.0) * 0.015 / (r + 0.03);
-        gl_FragColor = vec4(vec3(18.0, 18.5, 20.0) * disc + vec3(0.50, 0.66, 1.0) * (glare + spikes) * edge * 0.8, 1.0);
+        gl_FragColor = vec4(mix(vec3(20.0, 19.0, 17.5), vec3(20.0, 12.0, 6.5), uWarm) * disc + mix(vec3(0.85, 0.82, 0.80), vec3(1.0, 0.52, 0.24), uWarm) * (glare + spikes) * edge * 0.8, 1.0);
         ${OUT}
       }`,
     transparent: true,
@@ -236,12 +237,12 @@ function buildSun(world: THREE.Group): void {
 
 export function buildSky(world: THREE.Group, rnd: () => number, tex: WorldTextures, scale: { value: number }): void {
   const sky = new THREE.Mesh(new THREE.SphereGeometry(450, 32, 16), new THREE.ShaderMaterial({
-    uniforms: { uSky: { value: tex.sky.texture } },
+    uniforms: { uSky: { value: tex.sky.texture }, uStars: daylight.uniforms.stars },
     vertexShader: 'varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: /* glsl */ `
-      uniform samplerCube uSky; varying vec3 vDir;
+      uniform samplerCube uSky; uniform float uStars; varying vec3 vDir;
       void main() {
-        gl_FragColor = vec4(textureCube(uSky, vDir).rgb, 1.0);
+        gl_FragColor = vec4(textureCube(uSky, vDir).rgb * uStars, 1.0);
         ${OUT}
         // Hides the steps between the darkest shades on 8-bit displays.
         gl_FragColor.rgb += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
@@ -266,7 +267,7 @@ export function buildSky(world: THREE.Group, rnd: () => number, tex: WorldTextur
  */
 function buildHaze(world: THREE.Group): void {
   const mat = new THREE.ShaderMaterial({
-    uniforms: { uR: { value: R }, uSun: { value: SUN_DIR }, uGiant: { value: GIANT_DIR } },
+    uniforms: { uR: { value: R }, uSun: { value: SUN_DIR }, uGiant: { value: GIANT_DIR }, uWarm: daylight.uniforms.warm, uHaze: daylight.uniforms.haze },
     vertexShader: /* glsl */ `
       varying vec3 vPos; varying vec3 vCam;
       void main() {
@@ -275,7 +276,7 @@ function buildHaze(world: THREE.Group): void {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }`,
     fragmentShader: /* glsl */ `
-      uniform float uR; uniform vec3 uSun; uniform vec3 uGiant;
+      uniform float uR; uniform float uWarm; uniform float uHaze; uniform vec3 uSun; uniform vec3 uGiant;
       varying vec3 vPos; varying vec3 vCam;
       void main() {
         vec3 ray = normalize(vPos - vCam);
@@ -283,10 +284,13 @@ function buildHaze(world: THREE.Group): void {
         float x = clamp((length(near) - (uR - 2.0)) / 8.5, 0.0, 1.0);
         float a = pow(1.0 - x, 3.6);
         vec3 dir = normalize(near);
-        float sun = smoothstep(-0.5, 0.9, dot(dir, uSun)), giant = smoothstep(-0.4, 0.9, dot(dir, uGiant));
+        float high = dot(dir, uSun), sun = smoothstep(-0.12, 0.7, high), giant = smoothstep(-0.4, 0.9, dot(dir, uGiant));
         // Dust scatters mostly forward, so it is brightest when looking toward the light.
         float ahead = pow(max(0.0, dot(ray, uSun)), 6.0);
-        gl_FragColor = vec4((vec3(0.045, 0.095, 0.19) * (0.12 + sun + 1.6 * ahead * sun) + vec3(0.20, 0.075, 0.045) * giant) * a, 1.0);
+        // Over the line between day and night the light is red from its long way through the dust.
+        float edge = smoothstep(-0.2, 0.05, high) * (1.0 - smoothstep(0.1, 0.5, high)) * (0.25 + 1.6 * ahead) * uWarm;
+        vec3 lit = vec3(0.075, 0.12, 0.20) * (sun + 1.6 * ahead * sun) + vec3(0.42, 0.15, 0.05) * edge;
+        gl_FragColor = vec4((lit + (vec3(0.005, 0.010, 0.02) + vec3(0.09, 0.034, 0.02) * giant) * uHaze) * a, 1.0);
         ${OUT}
       }`,
     transparent: true,

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { R } from './config';
+import { daylight } from './daylight';
 import { PARTICLE_GRID, SPRITE, bloodTone, particleAtlas } from './fx-textures';
 import { anyTangent, randomUnit, rotateTangent, surfaceRadius } from './sphere';
 import { MAX_HEIGHT, heightAt } from './terrain';
@@ -279,7 +280,7 @@ export class Particles {
     ['iPos', 'iVel', 'iCol', 'iFx'].forEach((name, i) => this.geo.setAttribute(name, new THREE.InterleavedBufferAttribute(this.buffer, 4, i * 4)));
     this.geo.instanceCount = 0;
     this.mat = new THREE.ShaderMaterial({
-      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.lights, { uAtlas: { value: null }, uFloor: { value: 0.045 } }]),
+      uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.lights), uAtlas: { value: null }, uFloor: daylight.uniforms.floor },
       vertexShader,
       fragmentShader,
       lights: true,

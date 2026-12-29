@@ -166,7 +166,9 @@ export function crystalMaterial(pulse: { value: number }): THREE.MeshPhysicalMat
         float root = 1.0 - smoothstep(0.0, 1.0, vLocal.y);
         float core = facing * facing * (0.16 + 1.05 * root * root);
         totalEmissiveRadiance += (tint * (core + 0.30 * vein * (0.3 + root) + 0.05) + vec3(0.25) * dot(tint, vec3(0.33)) * core * root) * 1.7 * uPulse;`,
-      );
+      )
+      // The torch and the crystals' own lamp mirror in the facets; unchecked, one glint would bloom over half the picture.
+      .replace('#include <aomap_fragment>', 'reflectedLight.directSpecular = min(reflectedLight.directSpecular, vec3(1.6));');
   };
   return mat;
 }

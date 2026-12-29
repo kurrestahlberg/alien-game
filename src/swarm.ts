@@ -389,7 +389,8 @@ export class Swarm {
       const i = mesh.count++;
       toTangent(a.fwd, a.n);
       let scale = a.def.scale;
-      let glow = a.kind === 'boss' ? 1.8 : 2.4;
+      // Eyes are what gives an alien away at night; a skitter's are tiny.
+      let glow = a.kind === 'boss' ? 1.8 : a.kind === 'skitter' ? 4.5 : 2.4;
       if (a.kind === 'bloater') {
         const near = Math.max(0, 1 - chordDist(a.n, p) / 6);
         const pulse = Math.sin(a.age * (4 + 22 * near));

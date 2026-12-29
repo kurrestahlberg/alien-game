@@ -51,12 +51,21 @@ try {
   page = await open('');
   check((await read(page)).state === 'title', 'boots to the title screen on the low preset');
   check(await page.locator('#start').isVisible(), 'start button is visible');
+  const t0 = await page.evaluate(() => window.__game.sunDir.toArray());
+  await page.waitForFunction((a) => window.__game.sunDir.toArray().some((v, i) => Math.abs(v - a[i]) > 0.005), t0);
+  check(true, 'the sky turns on the title screen');
   await page.click('#start');
   await page.waitForFunction(() => window.__game.state === 'playing');
   check(true, 'clicking start begins a run');
   await page.keyboard.press('KeyP');
   await page.waitForFunction(() => window.__game.state === 'paused');
   check(true, 'P pauses');
+  // The sky turns with game time: on the title screen and in play, but not while paused.
+  const sun = () => page.evaluate(() => window.__game.sunDir.toArray());
+  const turned = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const s0 = await sun();
+  await page.waitForTimeout(700);
+  check(turned(s0, await sun()) === 0, 'the sky stands still while paused');
   await page.close();
 
   // The bot survives the early waves, kills things and collects pickups.
@@ -67,6 +76,22 @@ try {
   check(s.wave >= 2, `waves advance (wave=${s.wave})`);
   check(s.collected >= 2, `pickups are collected (${s.collected})`);
   check(s.score > 0 && s.state === 'playing', `still alive with a score (${Math.round(s.score)})`);
+  await page.close();
+
+  // Every hour of the day draws without errors, and the clock follows game time.
+  page = await open('?autoplay&god');
+  const moved = await page.evaluate(() => {
+    const g = window.__game;
+    g.debugSetDayPhase(0);
+    const noon = g.sunDir;
+    g.debugRun(20);
+    return (noon.angleTo(g.sunDir) * 180) / Math.PI;
+  });
+  check(moved > 25 && moved < 45, `20 s of play turn the sky (${moved.toFixed(1)} degrees)`);
+  for (const phase of [0, 0.25, 0.5, 0.75]) {
+    await page.evaluate((x) => window.__game.debugSetDayPhase(x), phase);
+    await page.waitForTimeout(400);
+  }
   await page.close();
 
   // Every weapon and power-up can be granted and used without errors.

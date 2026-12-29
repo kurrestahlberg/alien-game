@@ -1,20 +1,26 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { R } from './config';
+import { SPIN_AXIS, SUN_DIR, daylight } from './daylight';
 import { advance, anyTangent, randomUnit, rotateTangent, surfaceMatrix, surfaceNormal, surfaceRadius } from './sphere';
 import { CRATERS, noise, type Crater } from './terrain';
 import { crystalGeometry, dressStone, shadowProxy, spireGeometry, stoneGeometry, terrainGeometry, type GroundPaint } from './world-geometry';
 import { crystalMaterial, rockMaterial } from './world-material';
-import { BAND, GIANT_DIR, SUN_DIR, buildSky, surroundings } from './world-sky';
+import { BAND, GIANT_DIR, buildSky, surroundings } from './world-sky';
 import { WorldTextures } from './world-textures';
 
 /** Where a run starts: standing on +Y, facing -Z. */
 export const START_P = new THREE.Vector3(0, 1, 0);
 export const START_F = new THREE.Vector3(0, 0, -1);
 
-const SUN_COLOR = 0xcfe0ff;
+const NOON_COLOR = new THREE.Color(0xfff3e2);
+const LOW_SUN_COLOR = new THREE.Color(0xff9a52);
+/** The sun shines equally strong at all hours; the rock turns away from it. */
+const SUN_POWER = 10;
 const SHINE_COLOR = 0xffa680;
-/** Layer of the things that never move; the frozen sun shadows of the low preset are drawn from it alone. */
+/** How far the sun may move, in radians, before the low preset draws its shadows again. */
+const SHADOW_STEP = THREE.MathUtils.degToRad(1.5);
+/** Layer of the things that never move; the low preset's sun shadows are drawn from it alone. */
 const STATIC = 1;
 
 export interface Boulder {
@@ -51,12 +57,12 @@ function seededUnit(rnd: () => number, out: THREE.Vector3): THREE.Vector3 {
 const smooth = THREE.MathUtils.smoothstep;
 const FLOOR_GLOW = [new THREE.Color(0x18d0b8), new THREE.Color(0xff3a72), new THREE.Color(0xff8a1c)];
 
-/** Pools of light on the ground round the crystals. */
+/** Pools of light on the ground round the crystals: small, so that they are marks in the dark and do not lift it. */
 function groundGlow(n: THREE.Vector3, clusters: Cluster[], out: THREE.Color): void {
   out.setRGB(0, 0, 0);
   for (const c of clusters) {
     const d = R * Math.acos(Math.min(1, n.dot(c.n)));
-    if (d < 3.4) out.add(_c.copy(c.color).multiplyScalar(0.55 * (1 - d / 3.4) ** 2));
+    if (d < 2.8) out.add(_c.copy(c.color).multiplyScalar(0.32 * (1 - d / 2.8) ** 2));
   }
 }
 
@@ -228,7 +234,7 @@ class CrystalLights {
         const c = cs[this.at[i]];
         // Fades with distance from the ranger, so lights change hands without popping.
         const near = 1 - smooth(R * Math.acos(Math.min(1, c.n.dot(p))), 11, 19);
-        const want = 13 * near * (0.85 + 0.15 * Math.sin(time * 1.7 + this.at[i]));
+        const want = 13 * daylight.level.crystals * near * (0.85 + 0.15 * Math.sin(time * 1.7 + this.at[i]));
         l.intensity += (want - l.intensity) * Math.min(1, dt * 5);
         continue;
       }
@@ -356,6 +362,9 @@ export class Environment {
   readonly boulders: Boulder[];
   readonly textures: WorldTextures;
   readonly sun: THREE.DirectionalLight;
+  /** everything in the sky, and the lights that come from there; turned by the time of day */
+  private sky = new THREE.Group();
+  private shine: THREE.DirectionalLight;
   private time = { value: 0 };
   private pulse = { value: 1 };
   private pointScale = { value: 500 };
@@ -364,8 +373,9 @@ export class Environment {
   private clusters: Cluster[];
   private placed: ReturnType<typeof placeBoulders>;
   private high = true;
-  /** the sun's shadow matrix in the rock's frame, once a frozen shadow map has been drawn */
+  /** low preset: the shadow matrix, in the rock's frame, and the sun's direction for which the shadow map was drawn */
   private frozen: THREE.Matrix4 | null = null;
+  private frozenSun = new THREE.Vector3();
   private inverse = new THREE.Matrix4();
 
   constructor(private world: THREE.Group) {
@@ -376,9 +386,12 @@ export class Environment {
     buildCrystals(world, clusters, rnd, this.pulse);
     this.crystals = new CrystalLights(world, clusters, 3);
 
-    const sun = (this.sun = new THREE.DirectionalLight(SUN_COLOR, 3.1));
+    const { sky } = this;
+    world.add(sky);
+    const sun = (this.sun = new THREE.DirectionalLight(NOON_COLOR, SUN_POWER));
     sun.position.copy(SUN_DIR).multiplyScalar(60);
-    // The map covers the whole rock and is fixed to it, so shadow edges do not crawl while the world turns.
+    // The map covers the whole rock and is aligned with the rock's axis (see beforeRender), so running
+    // about does not disturb it and the turning sky moves shadows across it in one direction only.
     const cam = sun.shadow.camera;
     cam.left = cam.bottom = -23;
     cam.right = cam.top = 23;
@@ -387,11 +400,11 @@ export class Environment {
     sun.shadow.bias = -0.0006;
     sun.shadow.normalBias = 0.05;
     sun.castShadow = true;
-    const shine = new THREE.DirectionalLight(SHINE_COLOR, 0.95);
+    const shine = (this.shine = new THREE.DirectionalLight(SHINE_COLOR, 0));
     shine.position.copy(GIANT_DIR).multiplyScalar(60);
-    world.add(sun, sun.target, shine, shine.target);
+    sky.add(sun, sun.target, shine, shine.target);
 
-    buildSky(world, rnd, this.textures, this.pointScale);
+    buildSky(sky, rnd, this.textures, this.pointScale);
     buildSpores(world, rnd, this.time, this.pointScale);
   }
 
@@ -410,7 +423,7 @@ export class Environment {
     if (shadow.mapSize.x !== size) shadow.map?.dispose(), (shadow.map = null);
     shadow.mapSize.set(size, size);
     shadow.radius = high ? 2.2 : 1.5;
-    // High redraws the sun's shadows every frame. Low draws those of the landscape once: they are fixed to the rock.
+    // High redraws the sun's shadows every frame. Low draws those of the landscape now and then, as the sun moves.
     shadow.autoUpdate = high;
     shadow.camera.layers.set(STATIC);
     if (high) shadow.camera.layers.enable(0);
@@ -426,17 +439,31 @@ export class Environment {
     this.sun.shadow.needsUpdate = true;
   }
 
+  /** Turn the sky and set its lights for the current hour. */
+  applyDaylight(): void {
+    this.sky.quaternion.copy(daylight.turn);
+    this.sun.color.lerpColors(NOON_COLOR, LOW_SUN_COLOR, daylight.uniforms.warm.value);
+    this.shine.intensity = daylight.level.shine;
+  }
+
   /** Call around drawing the scene, with the rock in its final position. */
   beforeRender(): void {
     const { shadow } = this.sun;
-    shadow.camera.up.set(0, 1, 0).applyQuaternion(this.world.quaternion);
-    if (!this.frozen || this.high) return;
+    shadow.camera.up.copy(SPIN_AXIS).applyQuaternion(this.world.quaternion);
+    if (this.high) return;
+    if (this.frozen && this.frozenSun.angleTo(daylight.sun) > SHADOW_STEP) {
+      this.frozen = null;
+      shadow.needsUpdate = true;
+    }
+    if (!this.frozen) return;
     this.world.updateMatrixWorld();
     shadow.matrix.multiplyMatrices(this.frozen, this.inverse.copy(this.world.matrixWorld).invert());
   }
 
   afterRender(): void {
-    if (!this.high && !this.frozen) this.frozen = this.sun.shadow.matrix.clone().multiply(this.world.matrixWorld);
+    if (this.high || this.frozen) return;
+    this.frozen = this.sun.shadow.matrix.clone().multiply(this.world.matrixWorld);
+    this.frozenSun.copy(daylight.sun);
   }
 
   /** Pixels per metre at one metre's distance, for the point sprites. */

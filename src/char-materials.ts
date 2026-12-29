@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { daylight } from './daylight';
 
 /**
  * Physically based materials for the characters. Both families read their
@@ -278,6 +279,7 @@ export function alienMaterials(look: AlienLook, simple: boolean, curve = 0): Ali
     uTile: { value: look.tile },
     uBump: { value: look.bump },
     uLip: { value: look.lip },
+    uRim: daylight.uniforms.rim,
   };
   const surface = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
   if (simple) surface.defines = { ...surface.defines, CHAR_SIMPLE: '' };
@@ -289,7 +291,7 @@ export function alienMaterials(look: AlienLook, simple: boolean, curve = 0): Ali
       ['#include <begin_vertex>', `vec3 transformed = moved;\n${REST_VERTEX}\nvMisc = vec4(aAnim.z, aRig.w, 0.0, 0.0);`],
     ]);
     sh.fragmentShader = patch(sh.fragmentShader, [
-      ['#include <common>', `#include <common>\n${REST_PARS}\nuniform sampler2D uDetail;\nuniform float uTile;\nuniform float uBump;\nuniform float uLip;\n#define DETAIL_BUMP (uBump * grain)`],
+      ['#include <common>', `#include <common>\n${REST_PARS}\nuniform sampler2D uDetail;\nuniform float uTile;\nuniform float uBump;\nuniform float uLip;\nuniform float uRim;\n#define DETAIL_BUMP (uBump * grain)`],
       ['#include <color_fragment>', `#include <color_fragment>
         ${DETAIL}
         float dGlow = vSurf.z;
@@ -319,10 +321,10 @@ export function alienMaterials(look: AlienLook, simple: boolean, curve = 0): Ali
         // Lit from within: brightest where we look straight into it, mottled by the tissue on top.
         totalEmissiveRadiance += pow(diffuseColor.rgb, vec3(mix(1.9, 1.0, facing))) * dGlow * vMisc.x * (0.3 + 0.9 * facing * facing) * mix(0.35, 1.3, dHeight);
         // Hits and burning show even on the unlit side.
-        totalEmissiveRadiance += max(vTint - 1.0, 0.0) * 0.14;
-        // Thin edges let a little sky light through; keeps outlines legible in the dark.
+        totalEmissiveRadiance += max(vTint - 1.0, 0.0) * mix(0.03, 0.14, uRim);
+        // Thin edges let a little sky light through; there is none at night, when only the eyes and sacs show.
         float rim = pow(1.0 - facing, 3.0);
-        totalEmissiveRadiance += (vec3(0.05, 0.085, 0.2) + diffuseColor.rgb * 0.6) * rim * 0.5 * (1.0 - dGlow) * vSurf.x;`],
+        totalEmissiveRadiance += (vec3(0.05, 0.085, 0.2) + diffuseColor.rgb * 0.6) * rim * 0.5 * uRim * (1.0 - dGlow) * vSurf.x;`],
       ['#include <aomap_fragment>', OCCLUDE],
     ]);
   };

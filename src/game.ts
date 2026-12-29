@@ -3,6 +3,7 @@ import { Sfx } from './audio';
 import { botFrame, emptyFrame } from './bot';
 import { ALIENS, ALIEN_KINDS, DURATION, PLAYER, POWERUPS, R, WEAPONS, WEAPON_ORDER, rankFor, type AlienKind, type PickupKind, type PowerId, type WeaponId } from './config';
 import { P } from './fx';
+import { MORNING, daylight } from './daylight';
 import { Hud } from './hud';
 import type { Buff, HudApi, HudState, RadarBlip, Screen } from './hudapi';
 import { Input, type InputFrame } from './input';
@@ -203,6 +204,7 @@ export class Game {
     this.clearRock();
     this.p.copy(START_P);
     this.f.copy(START_F);
+    daylight.setPhase(MORNING, this.p);
     this.stage.pitch = 0.5;
     this.hp = this.maxHp;
     this.dead = false;
@@ -835,6 +837,16 @@ export class Game {
       advance(_v, _d, dist);
       if (!insideBoulder(this.stage.boulders, _v, 0.5)) this.swarm.spawn(kind, _v, this.wave);
     }
+  }
+
+  /** Direction of the sun in the rock's frame. */
+  get sunDir(): THREE.Vector3 {
+    return daylight.sun.clone();
+  }
+
+  /** Set the time of day: at the start point 0 is noon, 0.25 dusk, 0.5 midnight and 0.75 dawn. */
+  debugSetDayPhase(phase: number): void {
+    daylight.setPhase(phase, this.p);
   }
 
   /** Run `seconds` of play at 60 ticks/s without rendering, driven by the bot or a fixed input. */
