@@ -17,9 +17,13 @@ const check = (ok, msg) => {
   if (!ok) failures.push(msg);
 };
 
-async function open(query, viewport = { width: 960, height: 540 }, touch = false) {
+// CI renders in software, where the high preset takes seconds per frame, so
+// gameplay checks run on the low preset and only the first boot uses high.
+async function open(query, viewport = { width: 640, height: 360 }, touch = false, quality = 'low') {
   const ctx = await browser.newContext({ viewport, hasTouch: touch, isMobile: touch });
+  await ctx.addInitScript((q) => localStorage.setItem('phobos.quality', q), quality);
   const page = await ctx.newPage();
+  page.setDefaultTimeout(120_000);
   page.on('pageerror', (e) => errors.push(`${query}: ${e.message}`));
   page.on('console', (m) => m.type() === 'error' && errors.push(`${query}: ${m.text()}`));
   await page.goto(base + query);
@@ -41,8 +45,11 @@ const read = (page) =>
 
 try {
   // Title screen renders and waits for the player.
-  let page = await open('');
-  check((await read(page)).state === 'title', 'boots to the title screen');
+  let page = await open('', { width: 640, height: 360 }, false, 'high');
+  check((await read(page)).state === 'title', 'boots to the title screen on the high preset');
+  await page.close();
+  page = await open('');
+  check((await read(page)).state === 'title', 'boots to the title screen on the low preset');
   check(await page.locator('#start').isVisible(), 'start button is visible');
   await page.click('#start');
   await page.waitForFunction(() => window.__game.state === 'playing');
